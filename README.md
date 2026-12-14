@@ -1,0 +1,52 @@
+# Familien-App
+
+Gemeinsame App für zwei Personen: Einkaufsliste mit Export, Aufgaben (auch zuweisen), Kalender
+(Tag, Woche, Monat, Liste), Geburtstage, Erinnerungen und Tagesplanung mit farbigen Zeitblöcken.
+Läuft als Web-App auf dem Handy (zum Home-Bildschirm hinzufügen).
+
+**Technik:** reines HTML/CSS/JavaScript plus `api.php` (PHP 8.1+). Die Daten liegen in einer
+SQLite-Datei. Eine Datenbank müsst ihr nicht anlegen.
+
+## Auf Plesk (netcup) mit Git einrichten
+
+1. **Domain vorbereiten:** In Plesk eine (Sub-)Domain anlegen, z. B. `familie.deine-domain.de`.
+   - *SSL/TLS-Zertifikate* → kostenloses Let's-Encrypt-Zertifikat aktivieren.
+   - *PHP-Einstellungen* → PHP **8.1 oder neuer**. Die Erweiterung `pdo_sqlite` ist bei Plesk normalerweise an.
+2. **Repository verbinden:** Bei der Domain auf **Git** klicken.
+   - Quelle: *Remote-Git-Hosting*, URL `https://github.com/PeterMiller91/familyapp.git`.
+   - **Ist das Repository privat:** stattdessen `git@github.com:PeterMiller91/familyapp.git` eintragen.
+     Plesk zeigt dann einen SSH-Schlüssel an. Diesen auf GitHub unter
+     *Settings → Deploy keys → Add deploy key* einfügen (nur Lesezugriff).
+   - Bereitstellungsmodus **Automatisch**, Zielverzeichnis `httpdocs`, Branch `main`.
+3. **Einrichten:** `https://familie.deine-domain.de/install.html` öffnen und eure beiden Namen und
+   Passwörter eingeben. Den angezeigten **Wiederherstellungscode** aufschreiben.
+   Danach ist die Einrichtungsseite gesperrt.
+4. **Aufs Handy:** iPhone: Safari → Teilen → „Zum Home-Bildschirm“. Android: Chrome → Menü → „App installieren“.
+
+## Updates
+
+In Plesk unter **Git** auf **Updates abrufen** (Pull) klicken. Dann ist die neue Version online.
+
+Für automatische Updates nach jedem Push zeigt Plesk unter *Git → Repository-Einstellungen* eine
+**Webhook-URL**. Diese auf GitHub unter *Settings → Webhooks* eintragen.
+
+Eure Daten bleiben bei jedem Pull erhalten, weil sie nicht im Repository liegen.
+
+## Wo liegen die Daten?
+
+Die App sucht sich den ersten beschreibbaren Ort:
+
+1. Den Ordner aus der Umgebungsvariable `FAMILIENAPP_DATA`, falls gesetzt.
+2. `../private/familienapp/` – bei Plesk der Ordner `private` neben `httpdocs`. Er ist aus dem
+   Internet nicht erreichbar. **Das ist der Normalfall.**
+3. `data/` im App-Ordner. Diesen Ordner sperrt `data/.htaccess`.
+
+Die Datei heißt `familie.sqlite`. **Sicherung:** Diese Datei regelmäßig herunterladen, oder die
+Plesk-Sicherung aktivieren, die den Ordner `private` einschließt.
+
+## Hinweise
+
+- `.htaccess` erzwingt HTTPS und sperrt interne Dateien. Sie wirkt mit Apache, dem Plesk-Standard.
+  Läuft die Domain nur mit nginx, liegen die Daten trotzdem sicher in `private`.
+- Benachrichtigungen kommen, solange die App offen ist oder im Hintergrund läuft.
+- Daten aus der früheren Netlify-Version werden nicht automatisch übernommen.

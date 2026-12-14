@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Familien-App einrichten</title>
+<link rel="stylesheet" href="app.css?v=6">
+</head>
+<body class="install">
+<main class="install-box">
+  <h1>Familien-App einrichten</h1>
+  <div id="done" hidden>
+    <p id="doneText"></p>
+    <div id="codeBox" hidden style="background:#fff;border-radius:16px;padding:16px;margin:16px 0;box-shadow:0 1px 2px rgba(0,0,0,.06)">
+      <b>Euer Wiederherstellungscode</b>
+      <div id="code" style="font-size:26px;font-weight:700;letter-spacing:.06em;font-family:ui-monospace,Menlo,Consolas,monospace;margin:10px 0"></div>
+      <p class="muted" style="margin:0;font-size:14px">Schreibt ihn auf oder macht einen Screenshot. <b>Er wird nur jetzt angezeigt.</b> Damit könnt ihr ein vergessenes Passwort zurücksetzen („Passwort vergessen?“ auf der Anmeldeseite).</p>
+    </div>
+    <p><a class="btn primary" href="./">Zur App</a></p>
+  </div>
+  <form method="post" class="form" id="f">
+    <p class="error" id="err" hidden></p>
+    <fieldset>
+      <legend>Person 1 <span class="dot" style="background:var(--u1)"></span></legend>
+      <label>Name <input name="name1" required maxlength="40"></label>
+      <label>Passwort <input name="pass1" type="password" required minlength="6" autocomplete="new-password"></label>
+    </fieldset>
+    <fieldset>
+      <legend>Person 2 <span class="dot" style="background:var(--u2)"></span></legend>
+      <label>Name <input name="name2" required maxlength="40"></label>
+      <label>Passwort <input name="pass2" type="password" required minlength="6" autocomplete="new-password"></label>
+    </fieldset>
+    <button class="btn primary" type="submit">Einrichten</button>
+  </form>
+</main>
+<script>
+  const show = (text) => { document.getElementById('f').hidden = true; document.getElementById('done').hidden = false; document.getElementById('doneText').textContent = text; };
+  fetch('api.php?action=bootstrap').then((r) => r.json()).then((d) => { if (d.installed !== false) show('Die App ist schon eingerichtet.'); });
+  document.getElementById('f').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const fd = Object.fromEntries(new FormData(ev.target));
+    const r = await fetch('api.php?action=install', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Familienapp': '1' }, body: JSON.stringify(fd) });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) {
+      show('Fertig! Ihr könnt euch jetzt anmelden.');
+      if (d.recoveryCode) { document.getElementById('code').textContent = d.recoveryCode; document.getElementById('codeBox').hidden = false; }
+      return;
+    }
+    const e = document.getElementById('err'); e.textContent = d.error || 'Fehler'; e.hidden = false;
+  });
+</script>
+</body>
+</html>

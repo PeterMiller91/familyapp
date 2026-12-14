@@ -1,0 +1,6 @@
+# Eure Daten gehören nicht ins Repository
+data/*
+!data/.htaccess
+*.sqlite
+*.sqlite-*
+.DS_Store

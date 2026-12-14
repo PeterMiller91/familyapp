@@ -1,0 +1,454 @@
+<?php
+/*
+ * Familien-App – Server (PHP 8.1+, SQLite)
+ * Alle Anfragen der App laufen über diese Datei: api.php?action=…
+ */
+declare(strict_types=1);
+
+const SESSION_DAYS = 180;
+const COOKIE = 'familie_session';
+
+const TABLES = [
+    'shopping' => ['name' => 'text', 'category' => 'text', 'amount' => 'text', 'done' => 'bool'],
+    'tasks' => [
+        'title' => 'text', 'note' => 'text', 'assigned_to' => 'owner', 'due_date' => 'date', 'due_time' => 'time',
+        'priority' => ['hoch', 'normal', 'niedrig'], 'repeat' => ['none', 'daily', 'weekly', 'monthly', 'yearly'],
+        'status' => ['neu', 'offen', 'erledigt'],
+    ],
+    'events' => [
+        'title' => 'text', 'kind' => ['termin', 'geburtstag'], 'owner' => 'owner', 'date' => 'date!', 'start_time' => 'time', 'end_time' => 'time',
+        'repeat' => ['none', 'weekly', 'monthly', 'yearly'], 'remind' => ['none', '0', '15', '60', '1440', '2880', '10080', '20160'],
+        'birth_year' => 'year', 'note' => 'text',
+    ],
+    'reminders' => [
+        'title' => 'text', 'owner' => 'owner', 'date' => 'date!', 'time' => 'time!',
+        'repeat' => ['none', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'], 'note' => 'text',
+    ],
+    'blocks' => [
+        'title' => 'text', 'kind' => ['task', 'cat'], 'category' => 'text', 'owner' => 'owner', 'date' => 'date!',
+        'start_time' => 'time!', 'end_time' => 'time!', 'color_by' => ['person', 'cat'],
+        'repeat' => ['none', 'daily', 'weekdays', 'weekly'], 'remind' => ['none', '0', '15', '60'], 'note' => 'text',
+    ],
+    'categories' => ['name' => 'text', 'color' => 'color'],
+];
+const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name'];
+const DEFAULTS = [
+    'shopping' => ['name' => '', 'category' => 'Sonstiges', 'amount' => '', 'done' => 0],
+    'tasks' => ['title' => '', 'note' => '', 'assigned_to' => 0, 'due_date' => '', 'due_time' => '', 'priority' => 'normal', 'repeat' => 'none', 'status' => 'offen'],
+    'events' => ['title' => '', 'kind' => 'termin', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'repeat' => 'none', 'remind' => 'none', 'birth_year' => '', 'note' => ''],
+    'reminders' => ['title' => '', 'owner' => 0, 'date' => '', 'time' => '09:00', 'repeat' => 'none', 'note' => ''],
+    'blocks' => ['title' => '', 'kind' => 'cat', 'category' => '', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'color_by' => 'person', 'repeat' => 'none', 'remind' => 'none', 'note' => '', 'task_id' => 0],
+    'categories' => ['name' => '', 'color' => '#0D9488'],
+];
+const DEFAULT_CATEGORIES = [
+    ['Haushalt', '#0D9488'], ['Arbeit', '#475569'], ['Familie', '#CA8A04'], ['Sport', '#16A34A'], ['Freizeit', '#DB2777'], ['Erholung', '#0284C7'],
+];
+
+final class HttpError extends Exception
+{
+    public function __construct(public int $status, string $message) { parent::__construct($message); }
+}
+function fail(string $msg, int $status = 400): never { throw new HttpError($status, $msg); }
+function now(): string { return (new DateTime('now', new DateTimeZone('Europe/Berlin')))->format('Y-m-d H:i:s'); }
+function slow(): void { sleep(1); }
+
+/* ---------- Speicher: eine SQLite-Datei außerhalb des Web-Ordners ---------- */
+function dataDir(): string
+{
+    // Plesk: „private“ liegt neben „httpdocs“ und ist aus dem Internet nicht erreichbar
+    $env = getenv('FAMILIENAPP_DATA');
+    $candidates = array_filter([$env ?: null, dirname(__DIR__) . '/private/familienapp', __DIR__ . '/data']);
+    foreach ($candidates as $dir) {
+        if (is_dir($dir) && is_writable($dir)) return $dir;
+        $parent = dirname($dir);
+        if (!is_dir($dir) && is_dir($parent) && is_writable($parent) && @mkdir($dir, 0700, true)) return $dir;
+    }
+    fail('Kein beschreibbarer Datenordner. Bitte „data“ oder „../private“ beschreibbar machen.', 500);
+}
+function db(): PDO
+{
+    static $pdo = null;
+    if ($pdo) return $pdo;
+    $pdo = new PDO('sqlite:' . dataDir() . '/familie.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $pdo->exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+    $pdo->exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+    return $pdo;
+}
+function kget(string $k): ?string
+{
+    $st = db()->prepare('SELECT v FROM kv WHERE k = ?');
+    $st->execute([$k]);
+    $v = $st->fetchColumn();
+    return $v === false ? null : (string)$v;
+}
+function kjson(string $k): ?array { $v = kget($k); return $v === null ? null : json_decode($v, true); }
+function kset(string $k, string $v): void { db()->prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')->execute([$k, $v]); }
+function ksetJson(string $k, array $v): void { kset($k, json_encode($v, JSON_UNESCAPED_UNICODE)); }
+function ksetNew(string $k, string $v): bool
+{
+    $st = db()->prepare('INSERT OR IGNORE INTO kv (k, v) VALUES (?, ?)');
+    $st->execute([$k, $v]);
+    return $st->rowCount() > 0;
+}
+function kdel(string $k): void { db()->prepare('DELETE FROM kv WHERE k = ?')->execute([$k]); }
+function klist(string $table): array
+{
+    $st = db()->prepare("SELECT v FROM kv WHERE k LIKE ? ESCAPE '\\'");
+    $st->execute([$table . '/%']);
+    return array_map(fn($v) => json_decode($v, true), $st->fetchAll(PDO::FETCH_COLUMN));
+}
+
+/* ---------- Benutzer & Anmeldung ---------- */
+function getUsers(): array { return kjson('users') ?? []; }
+function publicUsers(array $users): array { return array_map(fn($u) => ['id' => $u['id'], 'name' => $u['name']], $users); }
+function hashPassword(string $pw): string { return password_hash($pw, PASSWORD_DEFAULT); }
+function checkPassword(string $pw, string $hash): bool { return password_verify($pw, $hash); }
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function newRecoveryCode(): string
+{
+    $raw = '';
+    foreach (str_split(random_bytes(12)) as $b) $raw .= CODE_CHARS[ord($b) % strlen(CODE_CHARS)];
+    return implode('-', str_split($raw, 4));
+}
+function normCode(string $c): string { return preg_replace('/[^A-Z0-9]/', '', strtoupper($c)); }
+function saveRecoveryCode(string $code): void { kset('config/recovery', hashPassword(normCode($code))); }
+
+function secret(): string
+{
+    ksetNew('config/secret', bin2hex(random_bytes(32)));
+    return kget('config/secret');
+}
+function sign(int $uid, int $exp): string { return hash_hmac('sha256', "$uid.$exp", secret()); }
+function isHttps(): bool
+{
+    return (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https')
+        || (($_SERVER['SERVER_PORT'] ?? '') === '443');
+}
+function setSession(int $uid): void
+{
+    $exp = time() + SESSION_DAYS * 86400;
+    setcookie(COOKIE, "$uid.$exp." . sign($uid, $exp), [
+        'expires' => $exp, 'path' => '/', 'secure' => isHttps(), 'httponly' => true, 'samesite' => 'Lax',
+    ]);
+}
+function clearSession(): void
+{
+    setcookie(COOKIE, '', ['expires' => time() - 3600, 'path' => '/', 'secure' => isHttps(), 'httponly' => true, 'samesite' => 'Lax']);
+}
+function currentUser(): int
+{
+    $raw = $_COOKIE[COOKIE] ?? '';
+    $parts = explode('.', $raw);
+    if (count($parts) !== 3) return 0;
+    [$uid, $exp, $sig] = $parts;
+    if (!ctype_digit($uid) || !ctype_digit($exp) || (int)$exp < time()) return 0;
+    return hash_equals(sign((int)$uid, (int)$exp), $sig) ? (int)$uid : 0;
+}
+
+/* ---------- Daten ---------- */
+function clean(string $table, array $input, array $userIds): array
+{
+    $out = [];
+    foreach (TABLES[$table] as $field => $rule) {
+        if (!array_key_exists($field, $input)) continue;
+        $v = $input[$field];
+        if (is_array($rule)) {
+            if (!in_array((string)$v, $rule, true)) fail("Ungültiger Wert für $field");
+            $out[$field] = (string)$v;
+        } elseif ($rule === 'text') {
+            $out[$field] = trim(mb_substr((string)($v ?? ''), 0, 500));
+        } elseif ($rule === 'bool') {
+            $out[$field] = $v ? 1 : 0;
+        } elseif ($rule === 'owner') {
+            $n = (int)$v;
+            if ($n !== 0 && !in_array($n, $userIds, true)) fail('Ungültige Person');
+            $out[$field] = $n;
+        } elseif (str_starts_with($rule, 'date')) {
+            $s = (string)($v ?? '');
+            if (!($s === '' && $rule === 'date') && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $s)) fail('Ungültiges Datum');
+            $out[$field] = $s;
+        } elseif (str_starts_with($rule, 'time')) {
+            $s = (string)($v ?? '');
+            if (!($s === '' && $rule === 'time') && !preg_match('/^\d{2}:\d{2}$/', $s)) fail('Ungültige Uhrzeit');
+            $out[$field] = $s;
+        } elseif ($rule === 'color') {
+            $s = (string)($v ?? '');
+            if (!preg_match('/^#[0-9A-Fa-f]{6}$/', $s)) fail('Ungültige Farbe');
+            $out[$field] = strtoupper($s);
+        } elseif ($rule === 'year') {
+            $s = (string)($v ?? '');
+            if ($s !== '' && !preg_match('/^\d{4}$/', $s)) fail('Ungültiges Jahr');
+            $out[$field] = $s;
+        }
+    }
+    return $out;
+}
+
+function newId(): int { return (int)(microtime(true) * 1000) * 1000 + random_int(0, 999); }
+
+function state(int $me): array
+{
+    $shopping = klist('shopping');
+    $tasks = klist('tasks');
+    $events = klist('events');
+    $reminders = klist('reminders');
+    $blocks = klist('blocks');
+    $categories = klist('categories');
+    if (!$categories && kget('config/cats_seeded') === null) {
+        // Beim ersten Mal ein paar Kategorien anlegen; danach entscheidet ihr selbst
+        $base = newId();
+        foreach (DEFAULT_CATEGORIES as $i => [$name, $color]) {
+            $c = array_merge(DEFAULTS['categories'], ['name' => $name, 'color' => $color, 'id' => $base + $i, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]);
+            ksetJson('categories/' . $c['id'], $c);
+            $categories[] = $c;
+        }
+        kset('config/cats_seeded', '1');
+    }
+    usort($shopping, fn($a, $b) => ((int)$a['done'] <=> (int)$b['done']) ?: (strcmp((string)$a['category'], (string)$b['category']) ?: ($a['id'] <=> $b['id'])));
+    usort($tasks, fn($a, $b) => $b['id'] <=> $a['id']);
+    usort($events, fn($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp((string)$a['start_time'], (string)$b['start_time']));
+    usort($reminders, fn($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp((string)$a['time'], (string)$b['time']));
+    usort($blocks, fn($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp((string)$a['start_time'], (string)$b['start_time']));
+    usort($categories, fn($a, $b) => $a['id'] <=> $b['id']);
+    return [
+        'me' => $me, 'users' => publicUsers(getUsers()), 'shopping' => $shopping, 'tasks' => $tasks, 'events' => $events,
+        'reminders' => $reminders, 'blocks' => $blocks, 'categories' => $categories, 'serverTime' => now(),
+    ];
+}
+
+/* Ein Zeitblock der Art „Aufgabe“ hat eine Aufgabe in der Aufgabenliste: anlegen, mitändern oder entfernen */
+function syncBlockTask(array &$b, int $me): void
+{
+    $old = (int)($b['task_id'] ?? 0) ? kjson('tasks/' . $b['task_id']) : null;
+    if ($b['kind'] !== 'task') {
+        if ($old) kdel('tasks/' . $old['id']);
+        $b['task_id'] = 0;
+        return;
+    }
+    $to = (int)$b['owner'];
+    $fields = [
+        'title' => $b['title'], 'assigned_to' => $to, 'due_date' => $b['date'], 'due_time' => $b['start_time'],
+        'repeat' => in_array($b['repeat'], ['daily', 'weekly'], true) ? $b['repeat'] : 'none', 'note' => $b['note'],
+    ];
+    if ($old) {
+        $status = $old['status'] !== 'erledigt' && (int)$old['assigned_to'] !== $to && $to !== 0 && $to !== $me ? 'neu' : $old['status'];
+        ksetJson('tasks/' . $old['id'], array_merge($old, $fields, ['status' => $status, 'updated_at' => now()]));
+    } else {
+        $tid = newId() + 1;
+        ksetJson("tasks/$tid", array_merge(DEFAULTS['tasks'], $fields, [
+            'status' => $to !== 0 && $to !== $me ? 'neu' : 'offen',
+            'id' => $tid, 'block_id' => $b['id'], 'created_by' => $me, 'created_at' => now(), 'updated_at' => now(),
+        ]));
+        $b['task_id'] = $tid;
+    }
+}
+
+/* ---------- Anfragen ---------- */
+function out(array $data, int $status = 200): never
+{
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    header('X-Content-Type-Options: nosniff');
+    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+function handle(): never
+{
+    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+    $action = (string)($_GET['action'] ?? '');
+    if ($method === 'POST' && ($_SERVER['HTTP_X_FAMILIENAPP'] ?? '') !== '1') fail('Ungültige Anfrage', 403);
+    $body = [];
+    if ($method === 'POST') {
+        $body = json_decode((string)file_get_contents('php://input'), true);
+        if (!is_array($body)) $body = [];
+    }
+    $post = fn() => $method === 'POST' ?: fail('Nur POST');
+
+    db()->beginTransaction();
+    try {
+        $result = route($action, $body, $post);
+        db()->commit();
+    } catch (Throwable $e) {
+        if (db()->inTransaction()) db()->rollBack();
+        throw $e;
+    }
+    out($result);
+}
+
+function route(string $action, array $body, callable $post): array
+{
+    $users = getUsers();
+
+    if ($action === 'install') {
+        $post();
+        if (count($users) >= 2) fail('Die App ist schon eingerichtet.', 409);
+        $n1 = mb_substr(trim((string)($body['name1'] ?? '')), 0, 40);
+        $n2 = mb_substr(trim((string)($body['name2'] ?? '')), 0, 40);
+        $p1 = (string)($body['pass1'] ?? '');
+        $p2 = (string)($body['pass2'] ?? '');
+        if ($n1 === '' || $n2 === '') fail('Bitte beide Namen eingeben.');
+        if (strlen($p1) < 6 || strlen($p2) < 6) fail('Die Passwörter brauchen mindestens 6 Zeichen.');
+        $list = [
+            ['id' => 1, 'name' => $n1, 'pass_hash' => hashPassword($p1)],
+            ['id' => 2, 'name' => $n2, 'pass_hash' => hashPassword($p2)],
+        ];
+        if (!ksetNew('users', json_encode($list, JSON_UNESCAPED_UNICODE))) fail('Die App ist schon eingerichtet.', 409);
+        $code = newRecoveryCode();
+        saveRecoveryCode($code);
+        return ['ok' => true, 'recoveryCode' => $code];
+    }
+
+    if (count($users) < 2) return ['installed' => false];
+    $byId = fn(int $id) => current(array_filter($users, fn($u) => $u['id'] === $id)) ?: null;
+    $saveUsers = fn(array $list) => ksetJson('users', array_values($list));
+
+    if ($action === 'login') {
+        $post();
+        $u = $byId((int)($body['user'] ?? 0));
+        if (!$u || !checkPassword((string)($body['password'] ?? ''), $u['pass_hash'])) { slow(); fail('Passwort falsch', 401); }
+        setSession($u['id']);
+        return state($u['id']);
+    }
+
+    if ($action === 'recover') {
+        $post();
+        $u = $byId((int)($body['user'] ?? 0));
+        $stored = kget('config/recovery');
+        $pw = (string)($body['password'] ?? '');
+        if (!$u) fail('Bitte auswählen, wer du bist.');
+        if ($stored === null) fail('Es gibt noch keinen Wiederherstellungscode. Bitte die andere Person, dein Passwort zurückzusetzen.');
+        if (strlen($pw) < 6) fail('Das neue Passwort braucht mindestens 6 Zeichen.');
+        if (!checkPassword(normCode((string)($body['code'] ?? '')), $stored)) { slow(); fail('Der Code stimmt nicht.', 403); }
+        $saveUsers(array_map(fn($x) => $x['id'] === $u['id'] ? array_merge($x, ['pass_hash' => hashPassword($pw)]) : $x, $users));
+        kdel('config/recovery'); // Code ist nur einmal gültig
+        setSession($u['id']);
+        return array_merge(state($u['id']), ['recoveryUsed' => true]);
+    }
+
+    $me = currentUser();
+    if ($me && !$byId($me)) fail('Nicht angemeldet', 401);
+
+    if ($action === 'bootstrap') {
+        return $me ? array_merge(state($me), ['hasRecovery' => kget('config/recovery') !== null])
+            : ['installed' => true, 'loggedIn' => false, 'users' => publicUsers($users)];
+    }
+    if (!$me) fail('Nicht angemeldet', 401);
+    $userIds = array_map(fn($u) => $u['id'], $users);
+    $table = (string)($body['table'] ?? '');
+
+    switch ($action) {
+        case 'state':
+            return state($me);
+
+        case 'logout':
+            clearSession();
+            return ['ok' => true];
+
+        case 'save': {
+            $post();
+            if (!isset(TABLES[$table])) fail('Unbekannte Liste');
+            $input = is_array($body['item'] ?? null) ? $body['item'] : [];
+            $data = clean($table, $input, $userIds);
+            $id = (int)($input['id'] ?? 0);
+            if ($table === 'blocks') {
+                if (($data['start_time'] ?? '') !== '' && ($data['end_time'] ?? '') !== '' && $data['end_time'] <= $data['start_time']) fail('Das Ende muss nach dem Beginn liegen');
+                if (($data['kind'] ?? '') === 'task' && ($data['repeat'] ?? '') === 'weekdays') fail('„Werktags“ gibt es nur für Kategorie-Blöcke');
+            }
+            if ($id) {
+                $old = kjson("$table/$id");
+                if (!$old) fail('Eintrag nicht gefunden', 404);
+                $next = array_merge($old, $data, ['updated_at' => now()]);
+                if ($table === 'blocks') syncBlockTask($next, $me);
+                if ($table === 'categories' && $next['name'] !== $old['name']) {
+                    // Umbenannt: Zeitblöcke mit dem alten Namen ziehen mit
+                    foreach (klist('blocks') as $x) {
+                        if ($x['category'] === $old['name']) ksetJson('blocks/' . $x['id'], array_merge($x, ['category' => $next['name'], 'updated_at' => now()]));
+                    }
+                }
+                ksetJson("$table/$id", $next);
+            } else {
+                if (($data[TITLE_FIELD[$table]] ?? '') === '') fail('Bitte einen Titel eingeben');
+                if ($table === 'tasks') {
+                    // Aufgabe für die andere Person: muss erst angenommen werden
+                    $to = (int)($data['assigned_to'] ?? 0);
+                    $data['status'] = $to !== 0 && $to !== $me ? 'neu' : 'offen';
+                }
+                $nid = newId();
+                $next = array_merge(DEFAULTS[$table], $data, ['id' => $nid, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]);
+                if ($table === 'blocks') syncBlockTask($next, $me);
+                ksetJson("$table/$nid", $next);
+            }
+            return state($me);
+        }
+
+        case 'delete': {
+            $post();
+            if (!isset(TABLES[$table])) fail('Unbekannte Liste');
+            $delId = (int)($body['id'] ?? 0);
+            if ($table === 'blocks') {
+                // Zeitblock als Aufgabe: die verknüpfte Aufgabe verschwindet mit
+                $b = kjson("blocks/$delId");
+                if ($b && (int)$b['task_id']) kdel('tasks/' . $b['task_id']);
+            }
+            kdel("$table/$delId");
+            return state($me);
+        }
+
+        case 'clear_shopping':
+            $post();
+            foreach (klist('shopping') as $x) if ((int)$x['done']) kdel('shopping/' . $x['id']);
+            return state($me);
+
+        case 'clear_tasks': {
+            $post();
+            $ids = array_slice(array_filter(array_map('intval', is_array($body['ids'] ?? null) ? $body['ids'] : [])), 0, 500);
+            foreach ($ids as $id) {
+                $t = kjson("tasks/$id");
+                if ($t && $t['status'] === 'erledigt') kdel("tasks/$id");
+            }
+            return state($me);
+        }
+
+        case 'reset_partner': {
+            $post();
+            if (!checkPassword((string)($body['own'] ?? ''), $byId($me)['pass_hash'])) { slow(); fail('Dein eigenes Passwort stimmt nicht.', 403); }
+            $pw = (string)($body['password'] ?? '');
+            if (strlen($pw) < 6) fail('Mindestens 6 Zeichen');
+            $partner = current(array_filter($users, fn($u) => $u['id'] !== $me));
+            $saveUsers(array_map(fn($u) => $u['id'] === $partner['id'] ? array_merge($u, ['pass_hash' => hashPassword($pw)]) : $u, $users));
+            return ['ok' => true, 'name' => $partner['name']];
+        }
+
+        case 'recovery_code': {
+            $post();
+            if (!checkPassword((string)($body['own'] ?? ''), $byId($me)['pass_hash'])) { slow(); fail('Dein Passwort stimmt nicht.', 403); }
+            $code = newRecoveryCode();
+            saveRecoveryCode($code);
+            return ['ok' => true, 'recoveryCode' => $code];
+        }
+
+        case 'password': {
+            $post();
+            $pw = (string)($body['password'] ?? '');
+            if (strlen($pw) < 6) fail('Mindestens 6 Zeichen');
+            $saveUsers(array_map(fn($u) => $u['id'] === $me ? array_merge($u, ['pass_hash' => hashPassword($pw)]) : $u, $users));
+            return ['ok' => true];
+        }
+    }
+    fail('Unbekannte Aktion', 404);
+}
+
+try {
+    if (PHP_VERSION_ID < 80100) fail('Die App braucht PHP 8.1 oder neuer.', 500);
+    if (!extension_loaded('pdo_sqlite')) fail('Die PHP-Erweiterung „pdo_sqlite“ fehlt.', 500);
+    handle();
+} catch (HttpError $e) {
+    out(['error' => $e->getMessage()], $e->status);
+} catch (Throwable $e) {
+    error_log('Familien-App: ' . $e);
+    out(['error' => 'Serverfehler'], 500);
+}
