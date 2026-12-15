@@ -1,16 +1,33 @@
 {
+  "id": "./",
   "name": "Familien-App",
   "short_name": "Familie",
+  "description": "Einkaufsliste, Kalender, Aufgaben, Erinnerungen und Tagesplanung für euch zwei.",
   "start_url": "./#start",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#F7F6F3",
-  "theme_color": "#F7F6F3",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#FBF6EF",
+  "theme_color": "#FBF6EF",
   "lang": "de",
+  "dir": "ltr",
+  "categories": ["productivity", "lifestyle"],
   "icons": [
-    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
-    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
-    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
-  ]
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Einkaufsliste", "short_name": "Einkauf", "url": "./#einkauf", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Neue Aufgabe", "short_name": "Aufgabe", "url": "./?neu=aufgabe#aufgaben", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Heute im Kalender", "short_name": "Heute", "url": "./?tag=heute#kalender", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "Neuer Termin", "short_name": "Termin", "url": "./?neu=termin#kalender", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ],
+  "share_target": {
+    "action": "./",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  }
 }

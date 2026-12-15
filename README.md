@@ -23,6 +23,24 @@ SQLite-Datei. Eine Datenbank müsst ihr nicht anlegen.
    Danach ist die Einrichtungsseite gesperrt.
 4. **Aufs Handy:** iPhone: Safari → Teilen → „Zum Home-Bildschirm“. Android: Chrome → Menü → „App installieren“.
 
+## Als App nutzen (PWA)
+
+Die Familien-App ist eine **Progressive Web App**: Sie wird wie eine echte App installiert,
+bekommt ein eigenes Symbol und läuft ohne Browserleiste.
+
+- **Installieren:** Android/Chrome zeigt auf der Startseite „Als App installieren“. Auf dem iPhone
+  steht dort die Anleitung (Safari → Teilen → „Zum Home-Bildschirm“).
+- **Offline:** Die App startet auch ohne Internet und zeigt den letzten Stand. Was ihr offline
+  ändert (z. B. im Supermarkt abhaken), wird gespeichert und automatisch übertragen, sobald wieder
+  Internet da ist. Oben zeigt eine Leiste „Offline · n Änderungen warten“.
+  Passwort ändern und Daten übernehmen gehen nur mit Internet.
+- **Kurzbefehle:** Lange auf das App-Symbol drücken → Einkaufsliste, Neue Aufgabe, Heute im Kalender, Neuer Termin.
+- **Teilen:** Auf Android könnt ihr Text aus anderen Apps an die Familien-App teilen, z. B. eine
+  Zutatenliste. Jede Zeile wird ein Artikel auf der Einkaufsliste, oder alles wird eine Aufgabe.
+- **Zahl am Symbol:** Neue Aufgaben, die du annehmen musst, erscheinen als Zahl am App-Symbol,
+  wo das Gerät es unterstützt.
+- **Updates:** Nach einem Pull erscheint in der App „Neue Version verfügbar → Aktualisieren“.
+
 ## Updates
 
 In Plesk unter **Git** auf **Updates abrufen** (Pull) klicken. Dann ist die neue Version online.

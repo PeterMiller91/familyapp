@@ -30,17 +30,160 @@ async function api(action, body) {
   const opt = body === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Familienapp': '1' }, body: JSON.stringify(body),
   };
-  const res = await fetch('api.php?action=' + action, { credentials: 'same-origin', ...opt });
+  let res;
+  try {
+    res = await fetch('api.php?action=' + action, { credentials: 'same-origin', ...opt });
+  } catch (e) {
+    const err = new Error('Keine Internetverbindung');
+    err.offline = true;
+    throw err;
+  }
   let data = {};
   try { data = await res.json(); } catch (e) { /* leer */ }
   if (res.status === 401 && action !== 'login') { S = null; boot(); throw new Error('Bitte neu anmelden'); }
   if (!res.ok) throw new Error(data.error || 'Fehler ' + res.status);
+  if (data && data.users && data.me) { saveLocalState(data); setOnline(true); }
   return data;
 }
+
+/* ---------- Offline: letzter Stand + Warteschlange für Änderungen ---------- */
+const STATE_KEY = 'familie:state', OUTBOX_KEY = 'familie:outbox';
+const QUEUEABLE = new Set(['save', 'delete', 'clear_shopping', 'clear_tasks']);
+let outbox = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
+function saveLocalState(st) {
+  try { localStorage.setItem(STATE_KEY, JSON.stringify({ at: Date.now(), st })); } catch (e) { /* Speicher voll */ }
+}
+function saveOutbox() {
+  localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
+  updateNetbar();
+}
+function setOnline(on) {
+  if (UI.offline === !on) return;
+  UI.offline = !on;
+  updateNetbar();
+}
+const LOCAL_DEFAULTS = {
+  shopping: { name: '', category: 'Sonstiges', amount: '', done: 0 },
+  tasks: { title: '', note: '', assigned_to: 0, due_date: '', due_time: '', priority: 'normal', repeat: 'none', status: 'offen' },
+  events: { kind: 'termin', owner: 0, start_time: '', end_time: '', repeat: 'none', remind: 'none', birth_year: '', note: '' },
+  reminders: { owner: 0, time: '09:00', repeat: 'none', note: '' },
+  blocks: { kind: 'cat', category: '', owner: 0, color_by: 'person', repeat: 'none', remind: 'none', note: '', task_id: 0 },
+  categories: { color: '#0D9488' },
+};
+/* Änderung sofort auf dem Gerät zeigen. true = in eine wartende Änderung eingearbeitet */
+function applyLocal(action, body) {
+  const stamp = new Date().toLocaleString('sv-SE').slice(0, 19);
+  const list = (t) => S[t] || (S[t] = []);
+  const dropCreate = (tmp) => { outbox = outbox.filter((o) => !(o.action === 'save' && o.body.tmp === tmp)); };
+  if (action === 'save') {
+    const id = +body.item.id || 0;
+    if (id) {
+      const x = list(body.table).find((i) => +i.id === id);
+      if (x) Object.assign(x, body.item, { updated_at: stamp });
+      if (id < 0) {
+        // Eintrag wurde offline angelegt: Änderung in die wartende Neuanlage übernehmen
+        const q = outbox.find((o) => o.action === 'save' && o.body.tmp === id);
+        if (q) { const { id: _ignored, ...rest } = body.item; Object.assign(q.body.item, rest); }
+        return true;
+      }
+      return false;
+    }
+    const tmp = -(Date.now() * 10 + Math.floor(Math.random() * 10));
+    body.tmp = tmp;
+    const item = { ...LOCAL_DEFAULTS[body.table], ...body.item, id: tmp, created_by: me(), created_at: stamp, updated_at: stamp };
+    if (body.table === 'tasks' && !body.item.status) item.status = +item.assigned_to && +item.assigned_to !== me() ? 'neu' : 'offen';
+    list(body.table).unshift(item);
+    return false;
+  }
+  if (action === 'delete') {
+    const id = +body.id;
+    const b = body.table === 'blocks' ? list('blocks').find((x) => +x.id === id) : null;
+    if (b && +b.task_id) S.tasks = list('tasks').filter((t) => +t.id !== +b.task_id);
+    S[body.table] = list(body.table).filter((i) => +i.id !== id);
+    if (id < 0) { dropCreate(id); return true; }
+    return false;
+  }
+  if (action === 'clear_shopping') {
+    list('shopping').filter((x) => +x.done && +x.id < 0).forEach((x) => dropCreate(+x.id));
+    S.shopping = list('shopping').filter((x) => !+x.done);
+  }
+  if (action === 'clear_tasks') {
+    const ids = new Set(body.ids.map(Number));
+    list('tasks').filter((t) => ids.has(+t.id) && t.status === 'erledigt' && +t.id < 0).forEach((t) => dropCreate(+t.id));
+    S.tasks = list('tasks').filter((t) => !(ids.has(+t.id) && t.status === 'erledigt'));
+    body.ids = body.ids.filter((x) => +x > 0);
+  }
+  return false;
+}
+function queue(action, body) {
+  body = JSON.parse(JSON.stringify(body));
+  const merged = applyLocal(action, body);
+  if (!merged) outbox.push({ action, body });
+  saveOutbox();
+  saveLocalState(S);
+  if (!UI.offlineToast) { UI.offlineToast = true; toast('Offline gespeichert – wird übertragen, sobald wieder Internet da ist'); }
+  if (navigator.onLine) flush();
+}
+/* Änderung schicken; ohne Internet kommt sie in die Warteschlange */
+async function send(action, body) {
+  if (QUEUEABLE.has(action) && (outbox.length || UI.offline || !navigator.onLine)) { queue(action, body); return S; }
+  try {
+    return await api(action, body);
+  } catch (e) {
+    if (e.offline && QUEUEABLE.has(action)) { setOnline(false); queue(action, body); return S; }
+    throw e;
+  }
+}
+let flushing = false;
+async function flush() {
+  if (flushing || !outbox.length) return;
+  flushing = true;
+  updateNetbar();
+  let sent = 0;
+  try {
+    while (outbox.length) {
+      const { action, body } = outbox[0];
+      try {
+        await api(action, body);
+        sent++;
+      } catch (e) {
+        if (e.offline) { setOnline(false); break; }
+        toast('Eine Offline-Änderung ging nicht durch: ' + e.message);
+      }
+      outbox.shift();
+      saveOutbox();
+    }
+  } finally { flushing = false; }
+  if (!outbox.length) {
+    UI.offlineToast = false;
+    try { S = await api('state'); } catch (e) { /* gleich nochmal */ }
+    if (S) render();
+    if (sent) toast(sent === 1 ? 'Offline-Änderung übertragen' : `${sent} Offline-Änderungen übertragen`);
+  }
+  updateNetbar();
+}
+function updateNetbar() {
+  const bar = $('#netbar');
+  if (!bar) return;
+  const n = outbox.length;
+  const wait = n ? ` · ${n} ${n === 1 ? 'Änderung wartet' : 'Änderungen warten'}` : '';
+  let text = '';
+  if (UI.offline) {
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
+    const at = saved?.at ? new Date(saved.at).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : '';
+    text = `Offline${at ? ' · Stand ' + at : ''}${wait}`;
+  } else if (n) text = `Übertrage ${n} ${n === 1 ? 'Änderung' : 'Änderungen'} …`;
+  bar.hidden = !text;
+  bar.textContent = text;
+  bar.classList.toggle('off', !!UI.offline);
+}
+window.addEventListener('online', () => { setOnline(true); flush(); refresh(); });
+window.addEventListener('offline', () => setOnline(false));
+
 async function mutate(action, body) {
   try {
-    const st = await api(action, body);
-    if (st.users) { S = st; render(); }
+    const st = await send(action, body);
+    if (st && st.users) { S = st; render(); }
     return true;
   } catch (e) { toast(e.message); return false; }
 }
@@ -176,7 +319,21 @@ async function boot() {
     if (!location.hash) location.hash = '#start';
     render();
     startTimers();
+    flush();
+    handleLaunchParams();
   } catch (e) {
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY) || 'null');
+    if (e.offline && saved?.st) {
+      S = saved.st;
+      setOnline(false);
+      $('#tabs').hidden = false;
+      $('#fab').hidden = false;
+      if (!location.hash) location.hash = '#start';
+      render();
+      startTimers();
+      handleLaunchParams();
+      return;
+    }
     $('#app').innerHTML = `<div class="loading">Keine Verbindung. <button class="btn" onclick="location.reload()">Neu laden</button></div>`;
   }
 }
@@ -228,9 +385,11 @@ function enterApp(st) {
   S = st;
   if ('hasRecovery' in st) UI.hasRecovery = st.hasRecovery;
   $('#tabs').hidden = false; $('#fab').hidden = false;
-  location.hash = '#start';
+  if (!location.hash || location.hash === '#') location.hash = '#start';
   render();
   startTimers();
+  flush();
+  handleLaunchParams();
 }
 
 /* ---------- Passwort vergessen ---------- */
@@ -315,6 +474,8 @@ function updateBadges() {
   const b = $('[data-badge=aufgaben]');
   b.textContent = newTasks || '';
   b.classList.toggle('on', newTasks > 0);
+  // Zahl am App-Symbol (Android/Chrome, iOS 16.4+ bei installierter App)
+  try { if (newTasks) navigator.setAppBadge?.(newTasks); else navigator.clearAppBadge?.(); } catch (e) { /* nicht unterstützt */ }
 }
 
 function header(title, sub, right = '') {
@@ -354,6 +515,7 @@ function viewStart() {
     </div>
   </section>
   <div class="stack">
+    ${installCard()}
     ${UI.hasRecovery === false ? `<div class="card"><b>Tipp: Wiederherstellungscode anlegen</b><div class="muted" style="font-size:13px;margin-top:4px">Falls ihr mal ein Passwort vergesst.</div><div class="btns"><button class="btn" data-act="settings">Jetzt anlegen</button></div></div>` : ''}
     ${incoming.map((x) => `
     <div class="card alert">
@@ -792,6 +954,8 @@ function bindView(r) {
       return render();
     }
     switch (ds.act) {
+      case 'install': return doInstall();
+      case 'installHide': localStorage.setItem('installHide', '1'); return render();
       case 'selstart': {
         const nowM = new Date().getHours() * 60 + new Date().getMinutes();
         const start = UI.calDate === today() ? Math.min(23 * 60, Math.ceil(nowM / 30) * 30) : 9 * 60;
@@ -851,7 +1015,7 @@ async function toggleTask(id, checked, el) {
 
 /* Speichern, aber die Abhak-Animation erst zu Ende spielen lassen */
 async function saveAnimated(table, item) {
-  const req = api('save', { table, item });
+  const req = send('save', { table, item });
   await new Promise((r) => setTimeout(r, 520));
   try { S = await req; } catch (e) { toast(e.message); }
   render();
@@ -1173,7 +1337,8 @@ function openSettings() {
   openSheet(`<form>
     <div class="grip"></div>
     <div class="sheet-head"><button type="button" data-close>Schließen</button><h2>Einstellungen</h2><span style="width:70px"></span></div>
-    <div class="card" style="display:flex;gap:12px;align-items:center">${avatar(me(), false)}<div><b>${h(uname(me()))}</b><div class="meta">angemeldet</div></div></div>
+    <div class="card" style="display:flex;gap:12px;align-items:center">${avatar(me(), false)}<div><b>${h(uname(me()))}</b><div class="meta">angemeldet${standalone() ? ' · als App installiert' : ''}</div></div></div>
+    ${installCard(true)}
     <div class="card"><b>Benachrichtigungen</b><div class="meta" style="margin-top:4px">Status: ${permText}</div>
       ${perm === 'default' ? '<button type="button" class="btn primary block" style="margin-top:10px" id="notifyBtn">Einschalten</button>' : ''}
       ${perm === 'granted' ? '<button type="button" class="btn block" style="margin-top:10px" id="testBtn">Test-Benachrichtigung</button>' : ''}
@@ -1212,7 +1377,13 @@ function openSettings() {
   });
   $('#notifyBtn')?.addEventListener('click', async () => { await askNotify(); sheet.close(); openSettings(); });
   $('#testBtn')?.addEventListener('click', () => notify('Test', 'So sehen Benachrichtigungen aus.'));
-  $('#logoutBtn').addEventListener('click', async () => { await api('logout', {}); location.reload(); });
+  $('#installBtn', sheet)?.addEventListener('click', () => { sheet.close(); doInstall(); });
+  $('#logoutBtn').addEventListener('click', async () => {
+    if (outbox.length && !confirm(`${outbox.length} Offline-Änderung(en) wurden noch nicht übertragen und gehen verloren. Trotzdem abmelden?`)) return;
+    try { await api('logout', {}); } catch (e) { toast(e.message); return; }
+    outbox = []; localStorage.removeItem(OUTBOX_KEY); localStorage.removeItem(STATE_KEY);
+    location.reload();
+  });
   $('#importBtn').addEventListener('click', () => openImport());
 }
 
@@ -1365,13 +1536,14 @@ function checkNewTasks() {
 
 async function refresh() {
   if (!S || sheet.open) return;
+  if (outbox.length) return flush();
   try {
     const st = await api('state');
     const changed = JSON.stringify([st.shopping, st.tasks, st.events, st.reminders, st.blocks, st.categories]) !== JSON.stringify([S.shopping, S.tasks, S.events, S.reminders, S.blocks, S.categories]);
     S = st;
     if (changed && !UI.sel && !document.activeElement?.matches('input,select,textarea')) render();
     checkNewTasks();
-  } catch (e) { /* offline */ }
+  } catch (e) { if (e.offline) setOnline(false); }
 }
 
 let timersStarted = false;
@@ -1386,5 +1558,83 @@ function startTimers() {
 }
 
 window.addEventListener('hashchange', () => { render(); refresh(); });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+/* ---------- Installieren, Updates, Kurzbefehle, Teilen ---------- */
+let installEvt = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (S) render(); });
+window.addEventListener('appinstalled', () => { installEvt = null; toast('App installiert 🎉'); if (S) render(); });
+const shareIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" class="ios-share"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 11v9h14v-9"/></svg>';
+function installCard(inSettings = false) {
+  if (standalone() || (!inSettings && localStorage.getItem('installHide'))) return '';
+  const hide = inSettings ? '' : '<button class="btn" data-act="installHide">Später</button>';
+  if (installEvt) return `<div class="card install-card"><div class="install-icon"><img src="icons/icon-192.png" alt=""></div><div class="grow"><b>Als App installieren</b>
+    <div class="muted">Startet wie eine echte App, auch ohne Internet, mit eigenem Symbol.</div>
+    <div class="btns"><button class="btn primary" data-act="install" id="installBtn">Installieren</button>${hide}</div></div></div>`;
+  if (isIOS()) return `<div class="card install-card"><div class="install-icon"><img src="icons/icon-192.png" alt=""></div><div class="grow"><b>Auf den Home-Bildschirm legen</b>
+    <div class="muted">In Safari unten auf ${shareIcon} <b>Teilen</b> tippen, dann <b>„Zum Home-Bildschirm“</b>. Danach startet die App wie eine echte App, auch ohne Internet.</div>
+    ${hide ? `<div class="btns">${hide}</div>` : ''}</div></div>`;
+  return '';
+}
+async function doInstall() {
+  if (!installEvt) return;
+  installEvt.prompt();
+  await installEvt.userChoice.catch(() => null);
+  installEvt = null;
+  if (S) render();
+}
+
+function setupSW() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    const offer = (w) => { if (w && navigator.serviceWorker.controller) showUpdate(w); };
+    offer(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const w = reg.installing;
+      w?.addEventListener('statechange', () => { if (w.state === 'installed') offer(w); });
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  }).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (UI.updating) location.reload(); });
+}
+function showUpdate(worker) {
+  const bar = $('#updbar');
+  bar.hidden = false;
+  bar.innerHTML = '<span>Neue Version verfügbar</span><button type="button" class="btn primary sm">Aktualisieren</button>';
+  $('button', bar).addEventListener('click', () => { UI.updating = true; worker.postMessage('skipWaiting'); });
+}
+
+/* Kurzbefehle (?neu=…, ?tag=heute) und Teilen aus anderen Apps (?title=…&text=…&url=…) */
+function handleLaunchParams() {
+  const p = new URLSearchParams(location.search);
+  if (![...p.keys()].length) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  const neu = p.get('neu');
+  if (p.get('tag') === 'heute') { UI.calMode = 'tag'; UI.calDate = today(); location.hash = '#kalender'; render(); }
+  if (['aufgabe', 'termin', 'zeitblock', 'einkauf', 'erinnerung', 'geburtstag'].includes(neu)) return openForm(neu);
+  const text = [p.get('title'), p.get('text'), p.get('url')].filter(Boolean).join('\n').trim();
+  if (text) openShared(text);
+}
+function openShared(text) {
+  const lines = text.split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*•·]|\d+[.)])\s*/, '').trim()).filter(Boolean).slice(0, 40);
+  if (lines.length <= 1) return openForm('aufgabe', null, { title: (lines[0] || '').slice(0, 200) });
+  openSheet(`<form novalidate>
+    <div class="grip"></div>
+    <div class="sheet-head"><button type="button" data-close>Abbrechen</button><h2>Geteilt</h2><button type="submit" class="save">Hinzufügen</button></div>
+    <p class="hint" style="margin:0 0 10px">${lines.length} Zeilen – welche sollen auf die Einkaufsliste?</p>
+    <div class="list">${lines.map((l, i) => `<label class="li"><input type="checkbox" class="check" name="l${i}" checked><span class="grow name">${h(l)}</span></label>`).join('')}</div>
+    <button type="button" class="btn block" style="margin-top:12px" id="asTask">Stattdessen als eine Aufgabe</button>
+  </form>`, async (fd) => {
+    const pick = lines.filter((_, i) => fd.get('l' + i));
+    for (const name of pick) await send('save', { table: 'shopping', item: { name, category: 'Sonstiges', amount: '' } });
+    try { if (!outbox.length) S = await api('state'); } catch (e) { /* offline */ }
+    location.hash = '#einkauf';
+    render();
+    toast(`${pick.length} Artikel auf der Einkaufsliste`);
+    return true;
+  });
+  $('#asTask').addEventListener('click', () => openForm('aufgabe', null, { title: lines[0].slice(0, 200), note: text.slice(0, 500) }));
+}
+
+setupSW();
 boot();

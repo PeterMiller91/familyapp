@@ -1,24 +1,54 @@
-/* Familien-App – Service Worker: App offline startbar, Benachrichtigungen */
-const CACHE = 'familienapp-v7';
-const SHELL = ['./', 'index.html', 'app.css?v=7', 'app.js?v=7', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png'];
+/* Familien-App – Service Worker
+   - App startet auch ohne Internet (App-Hülle liegt im Speicher)
+   - Neue Versionen warten, bis man in der App auf „Aktualisieren“ tippt
+   - Benachrichtigungen öffnen die App */
+const CACHE = 'familienapp-v8';
+const SHELL = [
+  './', 'index.html', 'app.css?v=8', 'app.js?v=8', 'manifest.webmanifest',
+  'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
+];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
 });
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys()
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith('familienapp-') && k !== CACHE).map((k) => caches.delete(k))))
+    .then(() => self.clients.claim()));
 });
+self.addEventListener('message', (e) => {
+  if (e.data === 'skipWaiting') self.skipWaiting();
+});
+
 self.addEventListener('fetch', (e) => {
-  const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.endsWith('/api.php')) return;
-  // Erst Netz, bei Offline aus dem Speicher
-  e.respondWith(
-    fetch(e.request).then((res) => {
-      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
+  const req = e.request;
+  const url = new URL(req.url);
+  // Daten (api.php) und fremde Seiten nie aus dem Speicher
+  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.endsWith('/api.php')) return;
+
+  if (req.mode === 'navigate') {
+    // Seiten: erst Netz (max. 4 s), sonst die gespeicherte App
+    e.respondWith(Promise.race([
+      fetch(req).then((res) => {
+        if (res.ok && /\/(index\.html)?$/.test(url.pathname)) caches.open(CACHE).then((c) => c.put('index.html', res.clone()));
+        return res;
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000)),
+    ]).catch(() => caches.match(url.pathname.endsWith('/install.html') ? req : 'index.html').then((r) => r || caches.match('index.html'))));
+    return;
+  }
+
+  // Dateien: sofort aus dem Speicher, im Hintergrund auffrischen
+  e.respondWith(caches.open(CACHE).then(async (cache) => {
+    const hit = await cache.match(req);
+    const net = fetch(req).then((res) => {
+      if (res.ok) cache.put(req, res.clone());
       return res;
-    }).catch(() => caches.match(e.request).then((r) => r || caches.match('index.html')))
-  );
+    }).catch(() => hit);
+    return hit || net;
+  }));
 });
+
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {

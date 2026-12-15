@@ -462,3 +462,21 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .tev.blk .m { font-size: 11px; color: #44403C; }
 .tev.blk .av.sm { float: none; order: 2; margin: 0 0 0 auto; }
 .selbox span { background: #fff; padding: 3px 10px; border-radius: 999px; box-shadow: 0 2px 8px rgba(15,118,110,.25); }
+
+/* =========================================================
+   PWA: Offline-Leiste, Update-Hinweis, Installieren (v8)
+   ========================================================= */
+.netbar, .updbar { position: fixed; left: 50%; transform: translateX(-50%); z-index: 40; top: calc(env(safe-area-inset-top, 0px) + 8px); max-width: calc(100% - 24px); box-sizing: border-box; border-radius: 999px; font-size: 13px; font-weight: 600; box-shadow: 0 6px 20px rgba(60,40,20,.16); animation: dropIn .3s var(--ease-out) both; }
+.netbar { padding: 7px 14px; background: #fff; color: var(--primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.netbar.off { background: #44403C; color: #fff; }
+.netbar.off::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #F59E0B; margin-right: 8px; vertical-align: 1px; }
+.updbar { display: flex; align-items: center; gap: 12px; padding: 6px 6px 6px 16px; background: #fff; color: var(--text); }
+.updbar .btn.sm { min-height: 36px; padding: 0 14px; }
+.netbar:not([hidden]) ~ .updbar { top: calc(env(safe-area-inset-top, 0px) + 48px); }
+@keyframes dropIn { from { opacity: 0; transform: translate(-50%, -12px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.install-card { display: flex; gap: 14px; align-items: flex-start; }
+.install-card .grow { flex: 1; min-width: 0; }
+.install-card .muted { font-size: 13px; margin-top: 4px; line-height: 1.4; }
+.install-icon img { width: 52px; height: 52px; border-radius: 13px; display: block; box-shadow: 0 4px 12px rgba(15,118,110,.25); }
+.ios-share { width: 17px; height: 17px; vertical-align: -3px; fill: none; stroke: var(--primary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+@media (display-mode: standalone) { body { overscroll-behavior-y: none; } }

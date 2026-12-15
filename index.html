@@ -7,14 +7,18 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="description" content="Einkaufsliste, Kalender, Aufgaben, Erinnerungen und Tagesplanung für euch zwei.">
+<meta name="format-detection" content="telephone=no">
 <meta name="apple-mobile-web-app-title" content="Familie">
 <title>Familie</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
-<link rel="stylesheet" href="app.css?v=7">
+<link rel="stylesheet" href="app.css?v=8">
 </head>
 <body>
+<div id="netbar" class="netbar" role="status" hidden></div>
+<div id="updbar" class="updbar" role="status" hidden></div>
 <main id="app" aria-live="polite"><div class="loading">Lädt …</div></main>
 
 <button id="fab" class="fab" type="button" aria-label="Neuer Eintrag" hidden>
@@ -32,6 +36,6 @@
 <dialog id="sheet" class="sheet"></dialog>
 <div id="toasts" class="toasts" aria-live="assertive"></div>
 
-<script src="app.js?v=7"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>
