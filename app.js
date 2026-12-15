@@ -955,7 +955,8 @@ function bindView(r) {
     }
     switch (ds.act) {
       case 'install': return doInstall();
-      case 'installHide': localStorage.setItem('installHide', '1'); return render();
+      case 'installHide': localStorage.setItem('installHide', String(Date.now())); return render();
+      case 'appcheck': return openAppCheck();
       case 'selstart': {
         const nowM = new Date().getHours() * 60 + new Date().getMinutes();
         const start = UI.calDate === today() ? Math.min(23 * 60, Math.ceil(nowM / 30) * 30) : 9 * 60;
@@ -1378,6 +1379,7 @@ function openSettings() {
   $('#notifyBtn')?.addEventListener('click', async () => { await askNotify(); sheet.close(); openSettings(); });
   $('#testBtn')?.addEventListener('click', () => notify('Test', 'So sehen Benachrichtigungen aus.'));
   $('#installBtn', sheet)?.addEventListener('click', () => { sheet.close(); doInstall(); });
+  $('#appCheckBtn', sheet)?.addEventListener('click', () => openAppCheck());
   $('#logoutBtn').addEventListener('click', async () => {
     if (outbox.length && !confirm(`${outbox.length} Offline-Änderung(en) wurden noch nicht übertragen und gehen verloren. Trotzdem abmelden?`)) return;
     try { await api('logout', {}); } catch (e) { toast(e.message); return; }
@@ -1565,16 +1567,73 @@ const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.p
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; if (S) render(); });
 window.addEventListener('appinstalled', () => { installEvt = null; toast('App installiert 🎉'); if (S) render(); });
 const shareIcon = '<svg aria-hidden="true" viewBox="0 0 24 24" class="ios-share"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M5 11v9h14v-9"/></svg>';
+/* Welcher Browser? Davon hängt ab, wie man installiert */
+function browserKind() {
+  const ua = navigator.userAgent;
+  if (/FBAN|FBAV|Instagram|Line\/|WhatsApp|Snapchat|; wv\)|GSA\//.test(ua)) return 'inapp';
+  if (isIOS()) return /CriOS|FxiOS|EdgiOS|OPiOS/.test(ua) ? 'ios-other' : 'ios-safari';
+  if (/SamsungBrowser/.test(ua)) return 'samsung';
+  if (/Android/.test(ua)) return /Firefox/.test(ua) ? 'android-firefox' : 'android-chrome';
+  if (/Edg\//.test(ua) || /Chrome\//.test(ua)) return 'desktop-chrome';
+  return 'other';
+}
+const dots = '<b>⋮</b>';
+const INSTALL_STEPS = {
+  'ios-safari': `Unten auf ${shareIcon} <b>Teilen</b> tippen, etwas nach unten wischen, dann <b>„Zum Home-Bildschirm“</b> → <b>Hinzufügen</b>.`,
+  'ios-other': `Oben rechts auf ${shareIcon} <b>Teilen</b> tippen, dann <b>„Zum Home-Bildschirm“</b>. Klappt das nicht, die Seite in <b>Safari</b> öffnen.`,
+  'android-chrome': `Oben rechts auf ${dots} tippen, dann <b>„App installieren“</b> oder <b>„Zum Startbildschirm hinzufügen“</b>.`,
+  samsung: 'Unten auf <b>☰</b> (Menü) tippen, dann <b>„Seite hinzufügen zu“ → „Startbildschirm“</b>.',
+  'android-firefox': `Oben rechts auf ${dots} tippen, dann <b>„Installieren“</b> oder <b>„Zum Startbildschirm hinzufügen“</b>.`,
+  'desktop-chrome': 'In der Adressleiste rechts auf das Symbol <b>„App installieren“</b> klicken, oder im Menü <b>⋮ → „Streamen, speichern und teilen“ → „App installieren“</b>.',
+  inapp: 'Du bist im Browser einer anderen App (z. B. WhatsApp). Bitte die Seite in <b>Safari</b> bzw. <b>Chrome</b> öffnen, dann geht es.',
+  other: 'Im Menü des Browsers nach <b>„Installieren“</b> oder <b>„Zum Startbildschirm hinzufügen“</b> suchen.',
+};
 function installCard(inSettings = false) {
-  if (standalone() || (!inSettings && localStorage.getItem('installHide'))) return '';
+  if (standalone()) return '';
+  const hidden = +localStorage.getItem('installHide') || 0;
+  if (!inSettings && hidden && Date.now() - hidden < 14 * 864e5) return '';
   const hide = inSettings ? '' : '<button class="btn" data-act="installHide">Später</button>';
-  if (installEvt) return `<div class="card install-card"><div class="install-icon"><img src="icons/icon-192.png" alt=""></div><div class="grow"><b>Als App installieren</b>
+  const icon = '<div class="install-icon"><img src="icons/icon-192.png" alt=""></div>';
+  if (installEvt) return `<div class="card install-card">${icon}<div class="grow"><b>Als App installieren</b>
     <div class="muted">Startet wie eine echte App, auch ohne Internet, mit eigenem Symbol.</div>
     <div class="btns"><button class="btn primary" data-act="install" id="installBtn">Installieren</button>${hide}</div></div></div>`;
-  if (isIOS()) return `<div class="card install-card"><div class="install-icon"><img src="icons/icon-192.png" alt=""></div><div class="grow"><b>Auf den Home-Bildschirm legen</b>
-    <div class="muted">In Safari unten auf ${shareIcon} <b>Teilen</b> tippen, dann <b>„Zum Home-Bildschirm“</b>. Danach startet die App wie eine echte App, auch ohne Internet.</div>
-    ${hide ? `<div class="btns">${hide}</div>` : ''}</div></div>`;
-  return '';
+  const kind = browserKind();
+  return `<div class="card install-card">${icon}<div class="grow"><b>${kind.startsWith('ios') ? 'Auf den Home-Bildschirm legen' : 'Als App installieren'}</b>
+    <div class="muted">${INSTALL_STEPS[kind]} Danach startet sie wie eine echte App, auch ohne Internet.</div>
+    <div class="btns">${hide}<button class="btn" data-act="appcheck" id="appCheckBtn">App-Check</button></div></div></div>`;
+}
+
+/* App-Check: zeigt, ob alles für die Installation stimmt */
+async function openAppCheck() {
+  const rows = [];
+  const add = (okay, label, hint = '') => rows.push(`<div class="checkrow ${okay ? 'good' : 'bad'}"><span class="mark">${okay ? '✓' : '✕'}</span><div><b>${label}</b>${hint && !okay ? `<div class="muted">${hint}</div>` : ''}</div></div>`);
+  add(window.isSecureContext && location.protocol === 'https:', 'Sichere Verbindung (HTTPS)', 'Ohne HTTPS lässt sich keine App installieren. In Plesk unter „SSL/TLS-Zertifikate“ Let’s Encrypt aktivieren und die Seite mit https:// öffnen.');
+  let man = null, manOk = false;
+  try {
+    const r = await fetch('manifest.webmanifest', { cache: 'no-store' });
+    man = await r.json(); manOk = r.ok && !!man.name;
+  } catch (e) { /* unten gemeldet */ }
+  add(manOk, 'App-Beschreibung (Manifest) wird geladen', 'Die Datei manifest.webmanifest ist nicht erreichbar. Prüfen, ob sie nach dem Git-Pull im Web-Ordner liegt.');
+  let iconsOk = false;
+  try { iconsOk = (await Promise.all(['icons/icon-192.png', 'icons/icon-512.png'].map((u) => fetch(u, { cache: 'no-store' }).then((r) => r.ok)))).every(Boolean); } catch (e) { /* */ }
+  add(iconsOk, 'App-Symbole vorhanden', 'Der Ordner icons fehlt auf dem Server.');
+  const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
+  add(!!reg, 'Service Worker eingerichtet', 'Der Browser hat sw.js nicht übernommen. Seite einmal neu laden; klappt es dann nicht, ist meist HTTPS das Problem.');
+  add(!!navigator.serviceWorker?.controller, 'App ist offline-fähig', 'Seite einmal neu laden (bzw. App schließen und wieder öffnen).');
+  const kind = browserKind();
+  add(kind !== 'inapp', 'Richtiger Browser', INSTALL_STEPS.inapp);
+  const verdict = standalone() ? 'Die App läuft bereits installiert. 🎉'
+    : installEvt ? 'Alles bereit: Tippe auf „Installieren“.'
+    : `So installierst du sie in diesem Browser: ${INSTALL_STEPS[kind]}`;
+  openSheet(`<form>
+    <div class="grip"></div>
+    <div class="sheet-head"><button type="button" data-close>Schließen</button><h2>App-Check</h2><span style="width:70px"></span></div>
+    <div class="card stack" style="gap:2px">${rows.join('')}</div>
+    <div class="card" style="margin-top:12px"><div class="muted" style="font-size:14px;line-height:1.45">${verdict}</div>
+      ${installEvt ? '<button type="button" class="btn primary block" style="margin-top:10px" id="installBtn">Installieren</button>' : ''}</div>
+    <p class="hint" style="margin-top:12px">Gerät: ${h(navigator.userAgent.replace(/\) .*/, ')').slice(0, 120))}</p>
+  </form>`);
+  $('#installBtn', sheet)?.addEventListener('click', () => { sheet.close(); doInstall(); });
 }
 async function doInstall() {
   if (!installEvt) return;

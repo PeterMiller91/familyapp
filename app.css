@@ -480,3 +480,9 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .install-icon img { width: 52px; height: 52px; border-radius: 13px; display: block; box-shadow: 0 4px 12px rgba(15,118,110,.25); }
 .ios-share { width: 17px; height: 17px; vertical-align: -3px; fill: none; stroke: var(--primary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 @media (display-mode: standalone) { body { overscroll-behavior-y: none; } }
+.checkrow { display: flex; gap: 12px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid #F0E9E0; }
+.checkrow:last-child { border-bottom: 0; }
+.checkrow .mark { flex: none; width: 24px; height: 24px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 800; color: #fff; background: #16A34A; }
+.checkrow.bad .mark { background: #DC2626; }
+.checkrow .muted { font-size: 13px; margin-top: 3px; line-height: 1.4; }
+.install-card .btns { flex-wrap: wrap; }
