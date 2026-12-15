@@ -12,7 +12,7 @@ const TABLES = [
     'shopping' => ['name' => 'text', 'category' => 'text', 'amount' => 'text', 'done' => 'bool'],
     'tasks' => [
         'title' => 'text', 'note' => 'text', 'assigned_to' => 'owner', 'due_date' => 'date', 'due_time' => 'time',
-        'priority' => ['hoch', 'normal', 'niedrig'], 'repeat' => ['none', 'daily', 'weekly', 'monthly', 'yearly'],
+        'priority' => ['hoch', 'normal', 'niedrig'], 'repeat' => ['none', 'daily', 'weekdays', 'custom', 'weekly', 'monthly', 'yearly'], 'days' => 'days',
         'status' => ['neu', 'offen', 'erledigt'],
     ],
     'events' => [
@@ -27,17 +27,17 @@ const TABLES = [
     'blocks' => [
         'title' => 'text', 'kind' => ['task', 'cat'], 'category' => 'text', 'owner' => 'owner', 'date' => 'date!',
         'start_time' => 'time!', 'end_time' => 'time!', 'color_by' => ['person', 'cat'],
-        'repeat' => ['none', 'daily', 'weekdays', 'weekly'], 'remind' => ['none', '0', '15', '60'], 'note' => 'text',
+        'repeat' => ['none', 'daily', 'weekdays', 'custom', 'weekly'], 'days' => 'days', 'remind' => ['none', '0', '15', '60'], 'note' => 'text',
     ],
     'categories' => ['name' => 'text', 'color' => 'color'],
 ];
 const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name'];
 const DEFAULTS = [
     'shopping' => ['name' => '', 'category' => 'Sonstiges', 'amount' => '', 'done' => 0],
-    'tasks' => ['title' => '', 'note' => '', 'assigned_to' => 0, 'due_date' => '', 'due_time' => '', 'priority' => 'normal', 'repeat' => 'none', 'status' => 'offen'],
+    'tasks' => ['title' => '', 'note' => '', 'assigned_to' => 0, 'due_date' => '', 'due_time' => '', 'priority' => 'normal', 'repeat' => 'none', 'days' => '', 'status' => 'offen'],
     'events' => ['title' => '', 'kind' => 'termin', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'repeat' => 'none', 'remind' => 'none', 'birth_year' => '', 'note' => ''],
     'reminders' => ['title' => '', 'owner' => 0, 'date' => '', 'time' => '09:00', 'repeat' => 'none', 'note' => ''],
-    'blocks' => ['title' => '', 'kind' => 'cat', 'category' => '', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'color_by' => 'person', 'repeat' => 'none', 'remind' => 'none', 'note' => '', 'task_id' => 0],
+    'blocks' => ['title' => '', 'kind' => 'cat', 'category' => '', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'color_by' => 'person', 'repeat' => 'none', 'days' => '', 'remind' => 'none', 'note' => '', 'task_id' => 0],
     'categories' => ['name' => '', 'color' => '#0D9488'],
 ];
 const DEFAULT_CATEGORIES = [
@@ -173,6 +173,11 @@ function clean(string $table, array $input, array $userIds): array
             $s = (string)($v ?? '');
             if (!($s === '' && $rule === 'time') && !preg_match('/^\d{2}:\d{2}$/', $s)) fail('Ungültige Uhrzeit');
             $out[$field] = $s;
+        } elseif ($rule === 'days') {
+            // Wochentage für „Benutzerdefiniert“: 1 = Montag … 7 = Sonntag, z. B. "1,3,5"
+            $list = array_values(array_unique(array_filter(array_map('intval', explode(',', (string)($v ?? ''))), fn($d) => $d >= 1 && $d <= 7)));
+            sort($list);
+            $out[$field] = implode(',', $list);
         } elseif ($rule === 'color') {
             $s = (string)($v ?? '');
             if (!preg_match('/^#[0-9A-Fa-f]{6}$/', $s)) fail('Ungültige Farbe');
@@ -230,7 +235,7 @@ function syncBlockTask(array &$b, int $me): void
     $to = (int)$b['owner'];
     $fields = [
         'title' => $b['title'], 'assigned_to' => $to, 'due_date' => $b['date'], 'due_time' => $b['start_time'],
-        'repeat' => in_array($b['repeat'], ['daily', 'weekly'], true) ? $b['repeat'] : 'none', 'note' => $b['note'],
+        'repeat' => $b['repeat'], 'days' => $b['days'] ?? '', 'note' => $b['note'],
     ];
     if ($old) {
         $status = $old['status'] !== 'erledigt' && (int)$old['assigned_to'] !== $to && $to !== 0 && $to !== $me ? 'neu' : $old['status'];
@@ -477,7 +482,7 @@ function route(string $action, array $body, callable $post): array
             $id = (int)($input['id'] ?? 0);
             if ($table === 'blocks') {
                 if (($data['start_time'] ?? '') !== '' && ($data['end_time'] ?? '') !== '' && $data['end_time'] <= $data['start_time']) fail('Das Ende muss nach dem Beginn liegen');
-                if (($data['kind'] ?? '') === 'task' && ($data['repeat'] ?? '') === 'weekdays') fail('„Werktags“ gibt es nur für Kategorie-Blöcke');
+                if (($data['repeat'] ?? '') === 'custom' && ($data['days'] ?? '') === '') fail('Bitte mindestens einen Wochentag wählen');
             }
             if ($id) {
                 $old = kjson("$table/$id");

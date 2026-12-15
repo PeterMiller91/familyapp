@@ -486,3 +486,11 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .checkrow.bad .mark { background: #DC2626; }
 .checkrow .muted { font-size: 13px; margin-top: 3px; line-height: 1.4; }
 .install-card .btns { flex-wrap: wrap; }
+/* Wochentage wählen (Benutzerdefiniert) */
+.daypick { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.daypick label { position: relative; }
+.daypick input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.daypick span { display: flex; align-items: center; justify-content: center; height: 44px; border-radius: 12px; border: 1px solid #E7DFD4; background: #fff; font-size: 13px; font-weight: 600; color: #44403C; transition: background .15s, color .15s, transform .15s var(--ease-out); }
+.daypick input:checked + span { background: var(--primary); border-color: var(--primary); color: #fff; }
+.daypick input:active + span { transform: scale(.94); }
+.daypick input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }

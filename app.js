@@ -21,7 +21,11 @@ const AMOUNTS = ['', '1×', '2×', '3×', '4×', '5×', '6×', '100 g', '250 g',
 const REPEAT = { none: 'Nie', daily: 'Täglich', weekly: 'Wöchentlich', biweekly: 'Alle 2 Wochen', monthly: 'Monatlich', yearly: 'Jährlich' };
 const REMIND_EVENT = { none: 'Keine', '0': 'Zum Termin', '15': '15 Min. vorher', '60': '1 Std. vorher', '1440': '1 Tag vorher', '2880': '2 Tage vorher', '10080': '1 Woche vorher' };
 const REMIND_BDAY = { '0': 'Am Tag selbst (8 Uhr)', '1440': '1 Tag vorher', '2880': '2 Tage vorher', '10080': '1 Woche vorher', '20160': '2 Wochen vorher', none: 'Keine' };
-const repLabel = (k) => { const v = REPEAT[k] || ''; return v.charAt(0).toLowerCase() + v.slice(1); };
+const repLabel = (k, days = '') => {
+  if (k === 'weekdays') return 'werktags';
+  if (k === 'custom') return 'jeden ' + daysLabel(days);
+  const v = REPEAT[k] || ''; return v.charAt(0).toLowerCase() + v.slice(1);
+};
 const PRIO = { hoch: 'Hoch', normal: 'Normal', niedrig: 'Niedrig' };
 const WD = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
 
@@ -216,9 +220,17 @@ function relDay(s) {
 function inDays(n) { return n === 0 ? 'heute' : n === 1 ? 'morgen' : `in ${n} Tagen`; }
 
 /* Wiederholungen: alle Termine zwischen from und to (inklusive) */
-function expand(start, repeat, from, to) {
+function expand(start, repeat, from, to, days = '') {
   const out = [];
   if (!start) return out;
+  if (repeat === 'weekdays' || repeat === 'custom') {
+    // An bestimmten Wochentagen (1 = Mo … 7 = So)
+    const set = new Set(repeat === 'weekdays' ? [1, 2, 3, 4, 5] : String(days || '').split(',').map(Number).filter(Boolean));
+    if (!set.size) return expand(start, 'none', from, to);
+    if (start > to) return out;
+    for (let d = start > from ? start : from; d <= to; d = addDays(d, 1)) if (set.has(weekday(d) + 1)) out.push(d);
+    return out;
+  }
   if (repeat === 'none' || !repeat) { if (start >= from && start <= to) out.push(start); return out; }
   if (start > to) return out;
   const step = { daily: 1, weekly: 7, biweekly: 14 }[repeat];
@@ -259,8 +271,9 @@ const blockColor = (b) => ((UI.colorMode || b.color_by) === 'cat' ? catColor(b.c
 const blkC = (o) => (o.color ? ' blk' : '');
 const blkS = (o) => (o.color ? `--bc:${o.color}` : '');
 const linkedTask = (b) => (+b.task_id ? S.tasks.find((t) => +t.id === +b.task_id) : null);
-const blockDates = (b, from, to) => expand(b.date, b.repeat === 'weekdays' ? 'daily' : b.repeat, from, to)
-  .filter((d) => b.repeat !== 'weekdays' || weekday(d) < 5);
+const blockDates = (b, from, to) => expand(b.date, b.repeat, from, to, b.days);
+const DAY_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const daysLabel = (days) => String(days || '').split(',').filter(Boolean).map((d) => DAY_SHORT[+d - 1]).join(', ');
 const ownerLabel = (id) => (+id === me() ? 'Ich' : uname(id));
 const opts = (map, sel) => Object.entries(map).map(([k, v]) => `<option value="${h(k)}" ${String(sel) === k ? 'selected' : ''}>${h(v)}</option>`).join('');
 const listOpts = (arr, sel) => arr.map((v) => `<option value="${h(v)}" ${v === sel ? 'selected' : ''}>${h(v || '–')}</option>`).join('');
@@ -291,7 +304,7 @@ function occurrences(from, to) {
   for (const t of S.tasks) {
     if (!t.due_date || linked.has(+t.id)) continue;
     const isDone = t.status === 'erledigt';
-    for (const d of expand(t.due_date, isDone ? 'none' : t.repeat, from, to)) {
+    for (const d of expand(t.due_date, isDone ? 'none' : t.repeat, from, to, t.days)) {
       if (t.repeat !== 'none' && d !== t.due_date && d < today()) continue;
       out.push({ date: d, start: t.due_time, end: '', title: 'Aufgabe: ' + t.title, owner: +t.assigned_to, c: cls(t.assigned_to), table: 'tasks', item: t, task: true, done: isDone });
     }
@@ -731,7 +744,7 @@ function taskCard(x) {
   if (x.priority === 'hoch') tags.push('<span class="tag thoch">Hoch</span>');
   if (x.priority === 'niedrig') tags.push('<span class="tag tgray">Niedrig</span>');
   const due = x.due_date ? `<span class="${x.status !== 'erledigt' && x.due_date < t ? 'overdue' : ''}">Fällig ${relDay(x.due_date)}${x.due_time ? ', ' + x.due_time : ''}</span>` : '';
-  const rep = x.repeat !== 'none' ? ` · ${repLabel(x.repeat)}` : '';
+  const rep = x.repeat !== 'none' ? ` · ${repLabel(x.repeat, x.days)}` : '';
   return `<div class="task ${x.status === 'erledigt' ? 'done' : ''}">
     <input type="checkbox" class="check" data-task="${x.id}" ${x.status === 'erledigt' ? 'checked' : ''} aria-label="${h(x.title)} erledigt">
     <div class="body" data-open="tasks:${x.id}" role="button" tabindex="0">
@@ -1006,7 +1019,7 @@ async function toggleTask(id, checked, el) {
   if (card && !checked) card.classList.remove('done');
   if (checked && t.repeat !== 'none' && t.due_date) {
     // Wiederkehrende Aufgabe: auf den nächsten Termin verschieben
-    const next = expand(t.due_date, t.repeat, addDays(t.due_date, 1), addDays(t.due_date, 400))[0];
+    const next = expand(t.due_date, t.repeat, addDays(t.due_date, 1), addDays(t.due_date, 400), t.days)[0];
     await save('tasks', { id, due_date: next, status: 'offen' });
     toast(`Erledigt – nächstes Mal ${relDay(next)}`);
     return;
@@ -1179,8 +1192,11 @@ function zbUpdate() {
   prev.innerHTML = `<span class="top"><b>${h(title)}</b>${avatar(owner)}</span>
     <span class="m">${g('date') ? fmtShort(g('date')) + ' · ' : ''}${h(g('start_time'))} – ${h(g('end_time'))}${cat ? ' · ' + h(cat) : ''} · ${h(ownerLabel(owner))}</span>`;
   $('#zTitle').hidden = kind === 'cat';
-  const wd = $('#zRepeat option[value="weekdays"]');
-  if (wd) { wd.disabled = kind === 'task'; if (kind === 'task' && $('#zRepeat').value === 'weekdays') $('#zRepeat').value = 'none'; }
+  const custom = g('repeat') === 'custom';
+  const days = fd.getAll('day').join(',');
+  $('#zDaysBox').hidden = !custom;
+  $('#zDaysHint').textContent = custom ? (days ? `Wiederholt sich jeden ${daysLabel(days)}.` : 'Bitte mindestens einen Tag wählen.') : '';
+  if (g('repeat') !== 'none') prev.querySelector('.m').textContent += ' · ' + repLabel(g('repeat'), days);
 }
 function focusFirst() { setTimeout(() => $('#fields input')?.focus(), 50); }
 
@@ -1196,6 +1212,8 @@ function formFields(type, it, d) {
     const colorBy = it.color_by || 'person';
     const radio = (name, val, cur, label) => `<label><input type="radio" name="${name}" value="${val}" ${String(cur) === String(val) ? 'checked' : ''}><span>${label}</span></label>`;
     const t = it.id ? linkedTask(it) : null;
+    const selDays = new Set(String(it.days || '').split(',').map(Number).filter(Boolean));
+    if (!selDays.size) selDays.add(weekday(it.date || d) + 1);
     return `<div class="stack">
     <div class="zprev" id="zprev"></div>
     <div class="seg2" role="radiogroup" aria-label="Art">${radio('kind', 'task', kind, 'Aufgabe')}${radio('kind', 'cat', kind, 'Nur Kategorie')}</div>
@@ -1210,8 +1228,11 @@ function formFields(type, it, d) {
       <span class="hint">Einen Aufgaben-Block für ${h(uname(other()))} muss ${h(uname(other()))} erst annehmen. Er steht dann auch in der Aufgabenliste.</span></div>
     <div class="field"><span>Farbe des Blocks</span>
       <div class="seg2" role="radiogroup" aria-label="Farbe des Blocks">${radio('color_by', 'person', colorBy, 'Farbe der Person')}${radio('color_by', 'cat', colorBy, 'Farbe der Kategorie')}</div></div>
-    <div class="frow"><label class="field"><span>Wiederholen</span><select name="repeat" id="zRepeat">${opts({ none: 'Nie', daily: 'Täglich', weekdays: 'Werktags (Mo–Fr)', weekly: 'Wöchentlich' }, it.repeat || 'none')}</select></label>
+    <div class="frow"><label class="field"><span>Wiederholen</span><select name="repeat" id="zRepeat">${opts({ none: 'Nie', daily: 'Täglich', weekdays: 'Werktags (Mo–Fr)', weekly: 'Wöchentlich', custom: 'Benutzerdefiniert …' }, it.repeat || 'none')}</select></label>
     <label class="field"><span>Erinnern</span><select name="remind">${opts({ none: 'Keine', '0': 'Zu Beginn', '15': '15 Min. vorher', '60': '1 Std. vorher' }, it.remind || 'none')}</select></label></div>
+    <div class="field" id="zDaysBox" ${it.repeat === 'custom' ? '' : 'hidden'}><span>An diesen Tagen</span>
+      <div class="daypick" role="group" aria-label="Wochentage">${DAY_SHORT.map((n, i) => `<label><input type="checkbox" name="day" value="${i + 1}" ${selDays.has(i + 1) ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div>
+      <span class="hint" id="zDaysHint"></span></div>
     ${t ? `<label class="checkline"><input type="hidden" name="_donebox" value="1"><input type="checkbox" class="check" name="_done" ${t.status === 'erledigt' ? 'checked' : ''}> Aufgabe erledigt</label>` : ''}
     ${note}</div>`;
   }
@@ -1270,8 +1291,9 @@ function collect(type, fd) {
     if (!g('date')) return { error: 'Bitte ein Datum wählen' };
     if (!g('start_time') || !g('end_time')) return { error: 'Bitte Beginn und Ende wählen' };
     if (g('end_time') <= g('start_time')) return { error: 'Das Ende muss nach dem Beginn liegen' };
-    if (kind === 'task' && g('repeat') === 'weekdays') return { error: '„Werktags“ gibt es nur für Kategorie-Blöcke' };
-    return { table: 'blocks', item: { title, kind, category, owner: +g('owner'), date: g('date'), start_time: g('start_time'), end_time: g('end_time'), color_by: g('color_by') || 'person', repeat: g('repeat'), remind: g('remind'), note: g('note') } };
+    const days = g('repeat') === 'custom' ? fd.getAll('day').join(',') : '';
+    if (g('repeat') === 'custom' && !days) return { error: 'Bitte mindestens einen Wochentag wählen' };
+    return { table: 'blocks', item: { title, kind, category, owner: +g('owner'), date: g('date'), start_time: g('start_time'), end_time: g('end_time'), color_by: g('color_by') || 'person', repeat: g('repeat'), days, remind: g('remind'), note: g('note') } };
   }
   if (!g('title')) return { error: 'Bitte einen Titel eingeben' };
   if (type === 'aufgabe') {
