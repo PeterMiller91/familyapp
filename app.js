@@ -1654,13 +1654,23 @@ function setupSW() {
     });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
   }).catch(() => {});
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (UI.updating) location.reload(); });
+  // Neue Version hat übernommen: gleich neu laden, außer es ist gerade ein Formular offen
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController && !UI.updating) return;
+    const busy = sheet.open || document.activeElement?.matches('input,select,textarea') || UI.sel;
+    if (UI.updating || !busy) location.reload();
+    else showUpdate(null);
+  });
 }
 function showUpdate(worker) {
   const bar = $('#updbar');
   bar.hidden = false;
   bar.innerHTML = '<span>Neue Version verfügbar</span><button type="button" class="btn primary sm">Aktualisieren</button>';
-  $('button', bar).addEventListener('click', () => { UI.updating = true; worker.postMessage('skipWaiting'); });
+  $('button', bar).addEventListener('click', () => {
+    UI.updating = true;
+    if (worker) worker.postMessage('skipWaiting'); else location.reload();
+  });
 }
 
 /* Kurzbefehle (?neu=…, ?tag=heute) und Teilen aus anderen Apps (?title=…&text=…&url=…) */

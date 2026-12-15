@@ -1,15 +1,15 @@
 /* Familien-App – Service Worker
    - App startet auch ohne Internet (App-Hülle liegt im Speicher)
-   - Neue Versionen warten, bis man in der App auf „Aktualisieren“ tippt
+   - Neue Versionen übernehmen sofort; die App lädt dann neu, sobald nichts offen ist
    - Benachrichtigungen öffnen die App */
-const CACHE = 'familienapp-v10';
+const CACHE = 'familienapp-v11';
 const SHELL = [
-  './', 'index.html', 'app.css?v=10', 'app.js?v=10', 'manifest.webmanifest',
+  './', 'index.html', 'app.css?v=11', 'app.js?v=11', 'manifest.webmanifest',
   'app-icons/icon.svg', 'app-icons/icon-180.png', 'app-icons/icon-192.png', 'app-icons/icon-512.png', 'app-icons/icon-maskable-512.png',
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
@@ -26,15 +26,17 @@ self.addEventListener('fetch', (e) => {
   // Daten (api.php) und fremde Seiten nie aus dem Speicher
   if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.endsWith('/api.php')) return;
 
-  if (req.mode === 'navigate') {
+  if (req.mode === 'navigate' || url.pathname.endsWith('/manifest.webmanifest') || url.pathname.endsWith('/sw.js')) {
     // Seiten: erst Netz (max. 4 s), sonst die gespeicherte App
     e.respondWith(Promise.race([
       fetch(req).then((res) => {
         if (res.ok && /\/(index\.html)?$/.test(url.pathname)) caches.open(CACHE).then((c) => c.put('index.html', res.clone()));
+        if (res.ok && url.pathname.endsWith('/manifest.webmanifest')) caches.open(CACHE).then((c) => c.put('manifest.webmanifest', res.clone()));
         return res;
       }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000)),
-    ]).catch(() => caches.match(url.pathname.endsWith('/install.html') ? req : 'index.html').then((r) => r || caches.match('index.html'))));
+    ]).catch(() => caches.match(req.mode === 'navigate' && !url.pathname.endsWith('/install.html') ? 'index.html' : req, { ignoreSearch: true })
+      .then((r) => r || caches.match('index.html'))));
     return;
   }
 
