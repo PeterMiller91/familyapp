@@ -2,10 +2,10 @@
    - App startet auch ohne Internet (App-Hülle liegt im Speicher)
    - Neue Versionen warten, bis man in der App auf „Aktualisieren“ tippt
    - Benachrichtigungen öffnen die App */
-const CACHE = 'familienapp-v9';
+const CACHE = 'familienapp-v10';
 const SHELL = [
-  './', 'index.html', 'app.css?v=9', 'app.js?v=9', 'manifest.webmanifest',
-  'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
+  './', 'index.html', 'app.css?v=10', 'app.js?v=10', 'manifest.webmanifest',
+  'app-icons/icon.svg', 'app-icons/icon-180.png', 'app-icons/icon-192.png', 'app-icons/icon-512.png', 'app-icons/icon-maskable-512.png',
 ];
 
 self.addEventListener('install', (e) => {

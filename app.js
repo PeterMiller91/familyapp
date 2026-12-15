@@ -1487,8 +1487,8 @@ async function notify(title, body) {
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
-    if (reg) await reg.showNotification(title, { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: title + body });
-    else new Notification(title, { body, icon: 'icons/icon-192.png' });
+    if (reg) await reg.showNotification(title, { body, icon: 'app-icons/icon-192.png', badge: 'app-icons/icon-192.png', tag: title + body });
+    else new Notification(title, { body, icon: 'app-icons/icon-192.png' });
   } catch (e) { /* ignorieren */ }
 }
 
@@ -1593,7 +1593,7 @@ function installCard(inSettings = false) {
   const hidden = +localStorage.getItem('installHide') || 0;
   if (!inSettings && hidden && Date.now() - hidden < 14 * 864e5) return '';
   const hide = inSettings ? '' : '<button class="btn" data-act="installHide">Später</button>';
-  const icon = '<div class="install-icon"><img src="icons/icon-192.png" alt=""></div>';
+  const icon = '<div class="install-icon"><img src="app-icons/icon-192.png" alt=""></div>';
   if (installEvt) return `<div class="card install-card">${icon}<div class="grow"><b>Als App installieren</b>
     <div class="muted">Startet wie eine echte App, auch ohne Internet, mit eigenem Symbol.</div>
     <div class="btns"><button class="btn primary" data-act="install" id="installBtn">Installieren</button>${hide}</div></div></div>`;
@@ -1615,8 +1615,8 @@ async function openAppCheck() {
   } catch (e) { /* unten gemeldet */ }
   add(manOk, 'App-Beschreibung (Manifest) wird geladen', 'Die Datei manifest.webmanifest ist nicht erreichbar. Prüfen, ob sie nach dem Git-Pull im Web-Ordner liegt.');
   let iconsOk = false;
-  try { iconsOk = (await Promise.all(['icons/icon-192.png', 'icons/icon-512.png'].map((u) => fetch(u, { cache: 'no-store' }).then((r) => r.ok)))).every(Boolean); } catch (e) { /* */ }
-  add(iconsOk, 'App-Symbole vorhanden', 'Der Ordner icons fehlt auf dem Server.');
+  try { iconsOk = (await Promise.all(['app-icons/icon-192.png', 'app-icons/icon-512.png'].map((u) => fetch(u, { cache: 'no-store' }).then((r) => r.ok)))).every(Boolean); } catch (e) { /* */ }
+  add(iconsOk, 'App-Symbole vorhanden', 'Die Symbole (Ordner app-icons) sind nicht erreichbar.');
   const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration().catch(() => null) : null;
   add(!!reg, 'Service Worker eingerichtet', 'Der Browser hat sw.js nicht übernommen. Seite einmal neu laden; klappt es dann nicht, ist meist HTTPS das Problem.');
   add(!!navigator.serviceWorker?.controller, 'App ist offline-fähig', 'Seite einmal neu laden (bzw. App schließen und wieder öffnen).');
