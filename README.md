@@ -32,6 +32,24 @@ Für automatische Updates nach jedem Push zeigt Plesk unter *Git → Repository-
 
 Eure Daten bleiben bei jedem Pull erhalten, weil sie nicht im Repository liegen.
 
+## Daten von Netlify übernehmen
+
+1. Die neue App auf Plesk einrichten (siehe oben), am besten mit **denselben Namen** wie auf Netlify.
+   Dann werden Aufgaben und Termine automatisch der richtigen Person zugeordnet.
+2. In der neuen App oben rechts auf die zwei Kreise tippen → **Daten übernehmen …**
+3. „Andere App (Netlify)“ ist vorausgewählt, die Adresse ist schon eingetragen → **Verbinden**.
+4. Auswählen, wer du dort bist, dein **Netlify-Passwort** eingeben → **Übernehmen**.
+
+Übernommen werden Einkäufe, Aufgaben, Termine, Geburtstage und Erinnerungen. Euer Plesk-Server
+holt die Daten direkt bei Netlify ab. Das Passwort wird dafür nur einmal benutzt und nicht gespeichert.
+„Dazunehmen“ kann gefahrlos mehrfach laufen, es entstehen keine doppelten Einträge.
+
+## Sicherung
+
+Unter **Einstellungen → Sicherung herunterladen** bekommt ihr alle Einträge als `.json`-Datei.
+Über **Daten übernehmen … → Sicherungsdatei** lässt sie sich wieder einspielen, auch auf einem
+anderen Server. Passwörter sind nicht in der Datei.
+
 ## Wo liegen die Daten?
 
 Die App sucht sich den ersten beschreibbaren Ort:
@@ -49,4 +67,3 @@ Plesk-Sicherung aktivieren, die den Ordner `private` einschließt.
 - `.htaccess` erzwingt HTTPS und sperrt interne Dateien. Sie wirkt mit Apache, dem Plesk-Standard.
   Läuft die Domain nur mit nginx, liegen die Daten trotzdem sicher in `private`.
 - Benachrichtigungen kommen, solange die App offen ist oder im Hintergrund läuft.
-- Daten aus der früheren Netlify-Version werden nicht automatisch übernommen.

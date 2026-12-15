@@ -1190,6 +1190,10 @@ function openSettings() {
       <span class="hint">${UI.hasRecovery === false ? '<span class="overdue">Es gibt noch keinen Code.</span> ' : ''}Damit könnt ihr ein Passwort zurücksetzen, auch wenn ihr es beide vergessen habt. Ein neuer Code ersetzt den alten.</span>
       <label class="field"><span>Dein Passwort zur Bestätigung</span><input type="password" id="ownPw2" autocomplete="current-password"></label>
       <button type="button" class="btn block" id="codeBtn">${UI.hasRecovery === false ? 'Code erstellen' : 'Neuen Code erstellen'}</button></div>
+    <div class="card stack" style="gap:10px"><b>Daten sichern &amp; übertragen</b>
+      <span class="hint">Lade eine Sicherung als Datei herunter oder übernimm Daten aus einer anderen Familien-App, z. B. der alten Version auf Netlify.</span>
+      <a class="btn block" href="api.php?action=export" download>Sicherung herunterladen</a>
+      <button type="button" class="btn primary block" id="importBtn">Daten übernehmen …</button></div>
     <button type="button" class="btn danger block" id="logoutBtn">Abmelden</button>
   </form>`, async (fd) => {
     try { await api('password', { password: fd.get('password') }); toast('Passwort geändert'); return true; } catch (e) { toast(e.message); return false; }
@@ -1209,6 +1213,84 @@ function openSettings() {
   $('#notifyBtn')?.addEventListener('click', async () => { await askNotify(); sheet.close(); openSettings(); });
   $('#testBtn')?.addEventListener('click', () => notify('Test', 'So sehen Benachrichtigungen aus.'));
   $('#logoutBtn').addEventListener('click', async () => { await api('logout', {}); location.reload(); });
+  $('#importBtn').addEventListener('click', () => openImport());
+}
+
+/* ---------- Daten übernehmen: von einer anderen Familien-App oder aus einer Sicherungsdatei ---------- */
+const IMPORT_NAMES = { shopping: 'Einkäufe', tasks: 'Aufgaben', events: 'Termine & Geburtstage', reminders: 'Erinnerungen', blocks: 'Zeitblöcke', categories: 'Kategorien' };
+function openImport() {
+  const radio = (name, val, cur, label) => `<label><input type="radio" name="${name}" value="${val}" ${cur === val ? 'checked' : ''}><span>${label}</span></label>`;
+  openSheet(`<form novalidate>
+    <div class="grip"></div>
+    <div class="sheet-head"><button type="button" id="impBack">Zurück</button><h2>Daten übernehmen</h2><span style="width:60px"></span></div>
+    <div class="stack">
+      <div class="seg2" role="radiogroup" aria-label="Woher">${radio('src', 'remote', 'remote', 'Andere App (Netlify)')}${radio('src', 'file', 'remote', 'Sicherungsdatei')}</div>
+      <div class="stack" id="impRemote">
+        <label class="field"><span>Adresse der alten App</span><input name="url" inputmode="url" autocomplete="url" value="https://familie-app-082794.netlify.app" placeholder="https://…"></label>
+        <button type="button" class="btn block" id="impConnect">Verbinden</button>
+        <div class="stack" id="impLogin" hidden>
+          <div class="field"><span>Wer bist du dort?</span><div class="pchips" role="radiogroup" aria-label="Person" id="impUsers"></div></div>
+          <label class="field"><span>Dein Passwort in der alten App</span><input type="password" name="rpassword" autocomplete="off"></label>
+          <span class="hint">Das Passwort wird nur für diese Übernahme benutzt und nicht gespeichert.</span>
+        </div>
+      </div>
+      <div class="stack" id="impFile" hidden>
+        <label class="field"><span>Sicherungsdatei (.json)</span><input type="file" name="file" accept=".json,application/json,text/plain"></label>
+        <label class="field"><span>… oder den Inhalt hier einfügen</span><textarea name="text" rows="3" placeholder='{"app":"familienapp", …}'></textarea></label>
+      </div>
+      <div class="field"><span>Was passiert mit den Daten hier?</span>
+        <div class="seg2" role="radiogroup" aria-label="Modus">${radio('mode', 'merge', 'merge', 'Dazunehmen')}${radio('mode', 'replace', 'merge', 'Ersetzen')}</div>
+        <span class="hint" id="impModeHint"></span></div>
+      <p class="error" id="impErr" hidden></p>
+      <button type="submit" class="btn primary block" id="impGo">Übernehmen</button>
+    </div>
+  </form>`, async (fd) => {
+    const err = $('#impErr'); err.hidden = true;
+    const showErr = (m) => { err.textContent = m; err.hidden = false; return false; };
+    const mode = fd.get('mode');
+    if (mode === 'replace' && !confirm('Wirklich ersetzen? Die übernommenen Listen ersetzen die Einträge hier vollständig.')) return false;
+    const btn = $('#impGo'); btn.disabled = true; btn.textContent = 'Wird übernommen …';
+    try {
+      let res;
+      if (fd.get('src') === 'remote') {
+        if (!fd.get('ruser')) return showErr('Bitte zuerst verbinden und auswählen, wer du dort bist.');
+        res = await api('import_remote', { url: fd.get('url'), user: +fd.get('ruser'), password: fd.get('rpassword'), mode });
+      } else {
+        const file = fd.get('file');
+        const text = file && file.size ? await file.text() : (fd.get('text') || '').toString();
+        let data;
+        try { data = JSON.parse(text); } catch (e) { return showErr('Die Datei ist keine gültige Sicherung (kein JSON).'); }
+        res = await api('import', { data, mode });
+      }
+      S = res; render();
+      const parts = Object.entries(res.imported || {}).filter(([, n]) => n).map(([k, n]) => `${n} ${IMPORT_NAMES[k] || k}`);
+      toast(parts.length ? 'Übernommen: ' + parts.join(', ') : 'Es gab nichts zu übernehmen.');
+      return true;
+    } catch (e) { return showErr(e.message); } finally { btn.disabled = false; btn.textContent = 'Übernehmen'; }
+  });
+  const form = $('form', sheet);
+  const sync = () => {
+    const fd = new FormData(form);
+    $('#impRemote').hidden = fd.get('src') !== 'remote';
+    $('#impFile').hidden = fd.get('src') !== 'file';
+    $('#impModeHint').textContent = fd.get('mode') === 'replace'
+      ? 'Einkäufe, Aufgaben, Termine usw. hier werden gelöscht und durch die übernommenen ersetzt.'
+      : 'Die übernommenen Einträge kommen dazu. Mehrfaches Übernehmen erzeugt keine doppelten Einträge.';
+  };
+  form.addEventListener('change', sync); sync();
+  $('#impBack').addEventListener('click', () => openSettings());
+  $('#impConnect').addEventListener('click', async () => {
+    const btn = $('#impConnect'), err = $('#impErr');
+    btn.disabled = true; btn.textContent = 'Verbinde …'; err.hidden = true;
+    try {
+      const r = await api('remote_users', { url: form.url.value });
+      const mine = r.users.find((u) => u.name.trim().toLowerCase() === uname(me()).trim().toLowerCase()) || r.users[0];
+      $('#impUsers').innerHTML = r.users.map((u, i) => `<label class="pchip" style="--bc:${PCOLOR[i === 0 ? '1' : '2']}"><input type="radio" name="ruser" value="${u.id}" ${u === mine ? 'checked' : ''}><span class="av sm c${i === 0 ? 1 : 2}">${h(u.name.charAt(0).toUpperCase())}</span><span>${h(u.name)}</span></label>`).join('');
+      $('#impLogin').hidden = false;
+      btn.textContent = 'Verbunden ✓';
+      form.rpassword.focus();
+    } catch (e) { err.textContent = e.message; err.hidden = false; btn.textContent = 'Verbinden'; } finally { btn.disabled = false; }
+  });
 }
 
 $('#fab').addEventListener('click', () => openForm(defaultType()));

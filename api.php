@@ -245,10 +245,125 @@ function syncBlockTask(array &$b, int $me): void
     }
 }
 
+/* ---------- Sichern, Übernehmen ---------- */
+const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories'];
+
+function exportData(): array
+{
+    $data = [];
+    foreach (DATA_TABLES as $t) $data[$t] = klist($t);
+    return ['app' => 'familienapp', 'version' => 1, 'exported_at' => now(), 'users' => publicUsers(getUsers()), 'data' => $data];
+}
+
+/* Nimmt eine Sicherung (eigenes Format) oder die Antwort von action=state einer anderen Familien-App an */
+function importData(array $src, string $mode, int $me, array $users): array
+{
+    $data = is_array($src['data'] ?? null) ? $src['data'] : $src;
+    $present = array_values(array_filter(DATA_TABLES, fn($t) => is_array($data[$t] ?? null)));
+    if (!$present) fail('Darin wurden keine Daten der Familien-App gefunden.');
+    $ids = array_map(fn($u) => $u['id'], $users);
+    // Personen über den Namen zuordnen, sonst über die Nummer
+    $map = [0 => 0];
+    foreach (is_array($src['users'] ?? null) ? $src['users'] : [] as $su) {
+        $sid = (int)($su['id'] ?? 0);
+        $name = mb_strtolower(trim((string)($su['name'] ?? '')));
+        $hit = null;
+        foreach ($users as $u) if (mb_strtolower(trim($u['name'])) === $name) $hit = $u['id'];
+        $map[$sid] = $hit ?? (in_array($sid, $ids, true) ? $sid : $me);
+    }
+    $person = fn($v) => $map[(int)$v] ?? (in_array((int)$v, $ids, true) ? (int)$v : $me);
+    $stamp = fn($v) => is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $v) ? $v : now();
+
+    if ($mode === 'replace') foreach ($present as $t) foreach (klist($t) as $x) kdel("$t/" . $x['id']);
+    $counts = [];
+    foreach ($present as $t) {
+        $n = 0;
+        foreach ($data[$t] as $raw) {
+            if (!is_array($raw)) continue;
+            foreach (['owner', 'assigned_to'] as $f) if (isset(TABLES[$t][$f]) && array_key_exists($f, $raw)) $raw[$f] = $person($raw[$f]);
+            try { $clean = clean($t, $raw, $ids); } catch (HttpError) { continue; }
+            if (($clean[TITLE_FIELD[$t]] ?? '') === '') continue;
+            $id = (int)($raw['id'] ?? 0);
+            if ($t === 'categories') {
+                // Gleichnamige Kategorie gibt es schon: nur die Farbe übernehmen, nicht doppelt anlegen
+                $same = current(array_filter(klist('categories'), fn($c) => mb_strtolower($c['name']) === mb_strtolower($clean['name']) && (int)$c['id'] !== $id));
+                if ($same) { ksetJson('categories/' . $same['id'], array_merge($same, ['color' => $clean['color'], 'updated_at' => now()])); $n++; continue; }
+            }
+            if ($id <= 0) $id = newId();
+            $item = array_merge(DEFAULTS[$t], $clean, [
+                'id' => $id, 'created_by' => $person($raw['created_by'] ?? $me),
+                'created_at' => $stamp($raw['created_at'] ?? null), 'updated_at' => $stamp($raw['updated_at'] ?? null),
+            ]);
+            if ($t === 'blocks') $item['task_id'] = (int)($raw['task_id'] ?? 0);
+            if ($t === 'tasks' && isset($raw['block_id'])) $item['block_id'] = (int)$raw['block_id'];
+            ksetJson("$t/$id", $item);
+            $n++;
+        }
+        $counts[$t] = $n;
+    }
+    if (in_array('categories', $present, true)) kset('config/cats_seeded', '1');
+    return $counts;
+}
+
+/* Andere Familien-App (z. B. auf Netlify) über das Internet abfragen */
+function remoteBase(string $url): string
+{
+    $url = trim($url);
+    if ($url !== '' && !preg_match('#^[a-z]+://#i', $url)) $url = 'https://' . $url;
+    $url = preg_replace('#/(index\.html|install\.html|api\.php|api)?(\?.*|\#.*)?$#i', '', $url);
+    $parts = parse_url($url);
+    $okScheme = strtolower($parts['scheme'] ?? '') === 'https' || (getenv('FAMILIENAPP_TEST_HTTP') === '1' && strtolower($parts['scheme'] ?? '') === 'http');
+    if (!$parts || !$okScheme || empty($parts['host'])) fail('Bitte die Adresse der anderen App mit https:// eingeben.');
+    return rtrim($url, '/');
+}
+function http(string $method, string $url, ?array $body = null, string $cookie = ''): array
+{
+    $headers = ['Accept: application/json', 'X-Familienapp: 1'];
+    if ($body !== null) $headers[] = 'Content-Type: application/json';
+    if ($cookie !== '') $headers[] = 'Cookie: ' . $cookie;
+    $payload = $body === null ? null : json_encode($body);
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true,
+            CURLOPT_TIMEOUT => 30, CURLOPT_CONNECTTIMEOUT => 10, CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_PROTOCOLS => getenv('FAMILIENAPP_TEST_HTTP') === '1' ? (CURLPROTO_HTTPS | CURLPROTO_HTTP) : CURLPROTO_HTTPS, CURLOPT_FOLLOWLOCATION => false,
+        ]);
+        if ($payload !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+        $resp = curl_exec($ch);
+        if ($resp === false) fail('Die andere App ist nicht erreichbar (' . curl_error($ch) . ').', 502);
+        $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $size = (int)curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+        $head = substr($resp, 0, $size);
+        $text = substr($resp, $size);
+    } else {
+        $ctx = stream_context_create(['http' => [
+            'method' => $method, 'header' => implode("\r\n", $headers), 'content' => $payload ?? '',
+            'timeout' => 30, 'ignore_errors' => true, 'follow_location' => 0,
+        ]]);
+        $text = @file_get_contents($url, false, $ctx);
+        if ($text === false) fail('Die andere App ist nicht erreichbar.', 502);
+        $head = implode("\n", $http_response_header ?? []);
+        $status = preg_match('#^HTTP/\S+\s+(\d{3})#', $head, $m) ? (int)$m[1] : 0;
+    }
+    preg_match_all('/^set-cookie:\s*([^;\r\n]+)/mi', $head, $c);
+    return [$status, json_decode($text, true), implode('; ', $c[1])];
+}
+/* Findet heraus, ob die andere App ihre Schnittstelle unter /api (Netlify) oder /api.php (Plesk) hat */
+function remoteApi(string $base): array
+{
+    foreach (['/api', '/api.php'] as $path) {
+        [$status, $json] = http('GET', "$base$path?action=bootstrap");
+        if ($status === 200 && is_array($json) && is_array($json['users'] ?? null)) return [$base . $path, $json['users']];
+    }
+    fail('Unter dieser Adresse wurde keine Familien-App gefunden.', 404);
+}
+
 /* ---------- Anfragen ---------- */
-function out(array $data, int $status = 200): never
+function out(array $data, int $status = 200, array $extra = []): never
 {
     http_response_code($status);
+    foreach ($extra as $hdr) header($hdr);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
@@ -267,6 +382,12 @@ function handle(): never
         if (!is_array($body)) $body = [];
     }
     $post = fn() => $method === 'POST' ?: fail('Nur POST');
+
+    if ($action === 'export') {
+        // Sicherung als Datei herunterladen
+        if (!currentUser()) fail('Nicht angemeldet', 401);
+        out(exportData(), 200, ['Content-Disposition: attachment; filename="familienapp-sicherung-' . date('Y-m-d') . '.json"']);
+    }
 
     db()->beginTransaction();
     try {
@@ -429,6 +550,33 @@ function route(string $action, array $body, callable $post): array
             $code = newRecoveryCode();
             saveRecoveryCode($code);
             return ['ok' => true, 'recoveryCode' => $code];
+        }
+
+        case 'import': {
+            $post();
+            $mode = ($body['mode'] ?? '') === 'replace' ? 'replace' : 'merge';
+            $src = is_array($body['data'] ?? null) ? $body['data'] : fail('Keine Daten zum Importieren.');
+            $counts = importData($src, $mode, $me, $users);
+            return array_merge(state($me), ['imported' => $counts]);
+        }
+
+        case 'remote_users': {
+            $post();
+            [, $remoteUsers] = remoteApi(remoteBase((string)($body['url'] ?? '')));
+            return ['users' => publicUsers(array_map(fn($u) => ['id' => (int)($u['id'] ?? 0), 'name' => (string)($u['name'] ?? '')], $remoteUsers))];
+        }
+
+        case 'import_remote': {
+            $post();
+            $mode = ($body['mode'] ?? '') === 'replace' ? 'replace' : 'merge';
+            [$api] = remoteApi(remoteBase((string)($body['url'] ?? '')));
+            [$status, $login, $cookie] = http('POST', "$api?action=login", ['user' => (int)($body['user'] ?? 0), 'password' => (string)($body['password'] ?? '')]);
+            if ($status === 401) fail('Das Passwort für die andere App stimmt nicht.', 403);
+            if ($status !== 200 || $cookie === '') fail('Anmeldung bei der anderen App hat nicht geklappt.' . (is_array($login) && isset($login['error']) ? ' (' . $login['error'] . ')' : ''), 502);
+            [$status, $remote] = http('GET', "$api?action=state", null, $cookie);
+            if ($status !== 200 || !is_array($remote)) fail('Die Daten der anderen App konnten nicht gelesen werden.', 502);
+            $counts = importData($remote, $mode, $me, $users);
+            return array_merge(state($me), ['imported' => $counts]);
         }
 
         case 'password': {
