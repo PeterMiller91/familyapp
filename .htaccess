@@ -9,7 +9,10 @@ Options -Indexes
 <Files "manifest.webmanifest">
   Require all granted
 </Files>
-RedirectMatch 404 /\.git
+<Files "rezepte.json">
+  Require all granted
+</Files>
+RedirectMatch 404 /(\.git|vendor|tools)(/|$)
 
 # HTTPS erzwingen
 <IfModule mod_rewrite.c>

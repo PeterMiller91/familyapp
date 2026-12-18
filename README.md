@@ -23,6 +23,29 @@ SQLite-Datei. Eine Datenbank müsst ihr nicht anlegen.
    Danach ist die Einrichtungsseite gesperrt.
 4. **Aufs Handy:** iPhone: Safari → Teilen → „Zum Home-Bildschirm“. Android: Chrome → Menü → „App installieren“.
 
+## Rezepte
+
+Im Tab **Rezepte** stellst du ein: Ernährung (vegan, vegetarisch, pescetarisch, omnivor), Personen,
+Anzahl Vorschläge, Kalorien höchstens (je Portion oder je Gericht), Mahlzeit, Zeit und kinderfreundlich.
+
+- **Rezeptsammlung:** 92 Rezepte sind eingebaut (`rezepte.json`) und funktionieren auch offline.
+  Die Sammlung entsteht aus `tools/rezepte_build.py`; nach einer Änderung dort `python3 tools/rezepte_build.py` ausführen.
+- **Rezept öffnen:** Die Personenzahl rechnet die Mengen um. Zutaten, die ihr schon habt, wählt ihr ab. Salz, Öl und Ähnliches
+  sind schon abgewählt. Dann „Zutaten auf die Einkaufsliste“ tippen. Die Zutaten landen in den passenden Kategorien,
+  mit einem Etikett, für welches Gericht sie sind.
+- **Favoriten und eigene Rezepte:** Mit dem Herz merkt ihr ein Rezept. Unter „Favoriten → Eigenes“ legt ihr eigene Rezepte an
+  (Zutaten einfach als Text, z. B. „200 g Mehl“).
+- **KI-Vorschläge (optional):** „Neue Ideen von der KI“ lässt Claude passende Rezepte erfinden. Dafür braucht es
+  einmalig zwei Dinge:
+  1. **Die KI-Bibliothek auf dem Server.** In Plesk unter **Git** die *zusätzlichen Bereitstellungsaktionen* aktivieren und
+     `composer install --no-dev` eintragen. Oder in Plesk **PHP Composer** öffnen und „Installieren“ klicken.
+     Danach gibt es den Ordner `vendor/`. Er liegt nicht im Repository.
+  2. **Einen API-Schlüssel von Anthropic:** Auf console.anthropic.com unter „API Keys“ einen Schlüssel erstellen und in der App unter
+     **Einstellungen → KI-Rezepte** eintragen. Er bleibt auf eurem Server und wird nie wieder angezeigt.
+     Alternativ auf dem Server die Umgebungsvariable `ANTHROPIC_API_KEY` setzen.
+
+  Eine KI-Suche kostet je nach Anzahl ein paar Cent. Die Kalorien sind von der KI geschätzt.
+
 ## Als App nutzen (PWA)
 
 Die Familien-App ist eine **Progressive Web App**: Sie wird wie eine echte App installiert,

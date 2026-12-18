@@ -494,3 +494,64 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .daypick input:checked + span { background: var(--primary); border-color: var(--primary); color: #fff; }
 .daypick input:active + span { transform: scale(.94); }
 .daypick input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+/* =========================================================
+   Rezepte (v13)
+   ========================================================= */
+.tabs a { min-width: 0; }
+.tabs a svg { padding: 3px 10px; width: 44px; }
+.rz-favbtn svg, .rz-top .btn svg, .rz-go svg, .rz-aibtn svg, .rz-back svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.rz-favbtn svg { stroke: #DB2777; }
+.rz-filter { gap: 16px; }
+.rz-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.rz-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.rz-chip { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 12px; border-radius: 12px; border: 1px solid #E7DFD4; background: #fff; font-size: 14px; font-weight: 500; color: var(--text); transition: background .15s, border-color .15s, transform .15s var(--ease-out); }
+.rz-wrap .rz-chip { border-radius: 999px; font-size: 13px; min-height: 38px; }
+.rz-chip i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.rz-chip.on, .check-chip:has(input:checked) { border: 2px solid var(--primary); background: var(--primary-bg); font-weight: 700; }
+.rz-chip:active { transform: scale(.96); }
+.check-chip input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.check-chip:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: 2px; }
+.stepper { display: flex; align-items: center; justify-content: space-between; background: #F6F1EA; border-radius: 14px; padding: 4px; }
+.stepper button, .stepper-card button { width: 40px; height: 40px; border: 0; border-radius: 11px; background: #fff; font-size: 20px; font-weight: 600; color: var(--primary); }
+.stepper b { font-size: 18px; }
+.seg3 { display: flex; gap: 4px; background: #F6F1EA; border-radius: 14px; padding: 4px; }
+.seg3 button { flex: 1; height: 40px; border: 0; border-radius: 11px; background: transparent; font-size: 15px; font-weight: 500; color: #44403C; }
+.seg3 button[aria-pressed="true"] { background: #fff; color: var(--primary); font-weight: 700; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.rz-range { display: flex; align-items: center; gap: 12px; }
+.rz-range input { flex: 1; accent-color: var(--primary); min-height: 32px; }
+.rz-range b { min-width: 84px; text-align: right; }
+.rz-go { min-height: 52px; font-size: 16px; margin-top: 14px; border-radius: 16px; }
+.rz-aibtn { margin-top: 10px; color: var(--primary); border-color: #B7E1DA; }
+.rz-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.rz-top h2 { font-size: 17px; margin: 0; }
+.rz-back { display: inline-flex; align-items: center; gap: 4px; font-size: 15px; color: #44403C; min-height: 44px; }
+.rz-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.rz-chips span { padding: 5px 10px; border-radius: 999px; background: var(--primary-bg); color: #134E4A; font-size: 12px; font-weight: 600; }
+.rz-card { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 18px; padding: 10px; box-shadow: var(--shadow); }
+.rz-thumb { flex: none; width: 60px; height: 60px; border-radius: 14px; background: color-mix(in srgb, var(--bc) 18%, #fff); color: #1C1917; display: inline-flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; }
+.rz-thumb.big { width: 64px; height: 64px; background: color-mix(in srgb, var(--bc) 30%, #fff); }
+.rz-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; border: 0; background: none; text-align: left; padding: 0; color: var(--text); }
+.rz-body b { font-size: 15px; line-height: 1.25; }
+.rz-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11px; font-weight: 600; }
+.rz-diet { padding: 3px 8px; border-radius: 999px; background: color-mix(in srgb, var(--bc) 16%, #fff); color: color-mix(in srgb, var(--bc) 55%, #000); }
+.rz-ai { padding: 3px 8px; border-radius: 999px; background: #EDE9FE; color: #5B21B6; }
+.rz-fav { flex: none; width: 44px; height: 44px; border: 0; background: none; display: flex; align-items: center; justify-content: center; }
+.rz-fav svg { width: 22px; height: 22px; fill: none; stroke: #DB2777; stroke-width: 2; stroke-linejoin: round; transition: transform .2s var(--ease-spring); }
+.rz-fav.on svg { fill: #DB2777; }
+.rz-fav:active svg { transform: scale(1.25); }
+.rz-hero { display: flex; gap: 14px; align-items: center; padding: 16px; border-radius: 20px; background: color-mix(in srgb, var(--bc) 12%, #fff); }
+.rz-hero h1 { font-size: 21px; margin: 0 0 4px; line-height: 1.15; }
+.stepper-card { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; }
+.stepper-card button { background: #F6F1EA; }
+.stepper-card span, .rz-kcal { display: flex; flex-direction: column; align-items: center; }
+.rz-kcal { align-items: flex-start; justify-content: center; padding: 8px 14px; }
+.stepper-card small, .rz-kcal small { font-size: 11px; color: var(--muted); }
+.rz-ing .li { min-height: 44px; cursor: pointer; }
+.rz-ing .li:has(input:not(:checked)) .name { color: #78716C; text-decoration: line-through; }
+.rz-steps { margin: 6px 0 0; padding: 14px 14px 14px 34px; display: flex; flex-direction: column; gap: 8px; font-size: 14px; line-height: 1.45; }
+.rz-busy { display: flex; gap: 14px; align-items: center; margin-bottom: 10px; }
+.spinner { width: 28px; height: 28px; border-radius: 50%; border: 3px solid var(--primary-bg); border-top-color: var(--primary); animation: spin 0.9s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.rtag { font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: #FEF3C7; color: #78350F; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }

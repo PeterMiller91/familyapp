@@ -9,7 +9,7 @@ const SESSION_DAYS = 180;
 const COOKIE = 'familie_session';
 
 const TABLES = [
-    'shopping' => ['name' => 'text', 'category' => 'text', 'amount' => 'text', 'done' => 'bool'],
+    'shopping' => ['name' => 'text', 'category' => 'text', 'amount' => 'text', 'done' => 'bool', 'recipe' => 'text'],
     'tasks' => [
         'title' => 'text', 'note' => 'text', 'assigned_to' => 'owner', 'due_date' => 'date', 'due_time' => 'time',
         'priority' => ['hoch', 'normal', 'niedrig'], 'repeat' => ['none', 'daily', 'weekdays', 'custom', 'weekly', 'monthly', 'yearly'], 'days' => 'days',
@@ -30,15 +30,26 @@ const TABLES = [
         'repeat' => ['none', 'daily', 'weekdays', 'custom', 'weekly'], 'days' => 'days', 'remind' => ['none', '0', '15', '60'], 'note' => 'text',
     ],
     'categories' => ['name' => 'text', 'color' => 'color'],
+    // Eigene und gemerkte KI-Rezepte. Mengen in „ing“ gelten pro Person.
+    'recipes' => [
+        'name' => 'text', 'diet' => ['vegan', 'vegetarisch', 'pescetarisch', 'omnivor'], 'meals' => 'meals',
+        'time' => 'int', 'kcal' => 'int', 'kid' => 'bool', 'ing' => 'ing', 'steps' => 'steps', 'source' => ['own', 'ai'],
+    ],
+    // Favoriten: „b12“ = eingebautes Rezept, „r<id>“ = eigenes Rezept
+    'favorites' => ['ref' => 'text'],
 ];
-const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name'];
+const SHOP_CATS = ['Obst & Gemüse', 'Backwaren', 'Kühlregal', 'Fleisch & Fisch', 'Tiefkühl', 'Vorrat', 'Getränke', 'Drogerie', 'Haushalt', 'Sonstiges'];
+const MEALS = ['fruehstueck', 'mittag', 'abend'];
+const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name', 'recipes' => 'name', 'favorites' => 'ref'];
 const DEFAULTS = [
-    'shopping' => ['name' => '', 'category' => 'Sonstiges', 'amount' => '', 'done' => 0],
+    'shopping' => ['name' => '', 'category' => 'Sonstiges', 'amount' => '', 'done' => 0, 'recipe' => ''],
     'tasks' => ['title' => '', 'note' => '', 'assigned_to' => 0, 'due_date' => '', 'due_time' => '', 'priority' => 'normal', 'repeat' => 'none', 'days' => '', 'status' => 'offen'],
     'events' => ['title' => '', 'kind' => 'termin', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'repeat' => 'none', 'remind' => 'none', 'birth_year' => '', 'note' => ''],
     'reminders' => ['title' => '', 'owner' => 0, 'date' => '', 'time' => '09:00', 'repeat' => 'none', 'note' => ''],
     'blocks' => ['title' => '', 'kind' => 'cat', 'category' => '', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'color_by' => 'person', 'repeat' => 'none', 'days' => '', 'remind' => 'none', 'note' => '', 'task_id' => 0],
     'categories' => ['name' => '', 'color' => '#0D9488'],
+    'recipes' => ['name' => '', 'diet' => 'vegetarisch', 'meals' => ['mittag', 'abend'], 'time' => 30, 'kcal' => 0, 'kid' => 0, 'ing' => [], 'steps' => [], 'source' => 'own'],
+    'favorites' => ['ref' => ''],
 ];
 const DEFAULT_CATEGORIES = [
     ['Haushalt', '#0D9488'], ['Arbeit', '#475569'], ['Familie', '#CA8A04'], ['Sport', '#16A34A'], ['Freizeit', '#DB2777'], ['Erholung', '#0284C7'],
@@ -173,6 +184,27 @@ function clean(string $table, array $input, array $userIds): array
             $s = (string)($v ?? '');
             if (!($s === '' && $rule === 'time') && !preg_match('/^\d{2}:\d{2}$/', $s)) fail('Ungültige Uhrzeit');
             $out[$field] = $s;
+        } elseif ($rule === 'int') {
+            $out[$field] = max(0, min(100000, (int)$v));
+        } elseif ($rule === 'meals') {
+            $list = is_array($v) ? $v : explode(',', (string)$v);
+            $out[$field] = array_values(array_intersect(MEALS, array_map('strval', $list)));
+        } elseif ($rule === 'ing') {
+            if (!is_array($v)) fail('Ungültige Zutatenliste');
+            $out[$field] = [];
+            foreach (array_slice($v, 0, 60) as $i) {
+                if (!is_array($i)) continue;
+                $n = trim(mb_substr((string)($i['n'] ?? ''), 0, 80));
+                if ($n === '') continue;
+                $q = is_numeric($i['q'] ?? null) ? max(0, min(100000, round((float)$i['q'], 3))) : 0;
+                $c = in_array($i['c'] ?? '', SHOP_CATS, true) ? $i['c'] : 'Sonstiges';
+                $item = ['n' => $n, 'q' => $q, 'u' => trim(mb_substr((string)($i['u'] ?? ''), 0, 15)), 'c' => $c];
+                if (!empty($i['p'])) $item['p'] = 1;
+                $out[$field][] = $item;
+            }
+        } elseif ($rule === 'steps') {
+            if (!is_array($v)) fail('Ungültige Zubereitung');
+            $out[$field] = array_values(array_filter(array_map(fn($x) => trim(mb_substr((string)$x, 0, 600)), array_slice($v, 0, 30)), fn($x) => $x !== ''));
         } elseif ($rule === 'days') {
             // Wochentage für „Benutzerdefiniert“: 1 = Montag … 7 = Sonntag, z. B. "1,3,5"
             $list = array_values(array_unique(array_filter(array_map('intval', explode(',', (string)($v ?? ''))), fn($d) => $d >= 1 && $d <= 7)));
@@ -201,6 +233,8 @@ function state(int $me): array
     $reminders = klist('reminders');
     $blocks = klist('blocks');
     $categories = klist('categories');
+    $recipes = klist('recipes');
+    $favorites = klist('favorites');
     if (!$categories && kget('config/cats_seeded') === null) {
         // Beim ersten Mal ein paar Kategorien anlegen; danach entscheidet ihr selbst
         $base = newId();
@@ -217,9 +251,11 @@ function state(int $me): array
     usort($reminders, fn($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp((string)$a['time'], (string)$b['time']));
     usort($blocks, fn($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp((string)$a['start_time'], (string)$b['start_time']));
     usort($categories, fn($a, $b) => $a['id'] <=> $b['id']);
+    usort($recipes, fn($a, $b) => strcmp(mb_strtolower($a['name']), mb_strtolower($b['name'])));
     return [
         'me' => $me, 'users' => publicUsers(getUsers()), 'shopping' => $shopping, 'tasks' => $tasks, 'events' => $events,
-        'reminders' => $reminders, 'blocks' => $blocks, 'categories' => $categories, 'serverTime' => now(),
+        'reminders' => $reminders, 'blocks' => $blocks, 'categories' => $categories,
+        'recipes' => $recipes, 'favorites' => $favorites, 'ai' => aiStatus(), 'serverTime' => now(),
     ];
 }
 
@@ -251,7 +287,7 @@ function syncBlockTask(array &$b, int $me): void
 }
 
 /* ---------- Sichern, Übernehmen ---------- */
-const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories'];
+const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories', 'recipes', 'favorites'];
 
 function exportData(): array
 {
@@ -364,6 +400,157 @@ function remoteApi(string $base): array
     fail('Unter dieser Adresse wurde keine Familien-App gefunden.', 404);
 }
 
+/* ---------- Rezept-Vorschläge per KI (Claude) ---------- */
+const AI_MODEL = 'claude-opus-5-5';
+function aiKey(): string
+{
+    $env = getenv('ANTHROPIC_API_KEY');
+    return $env !== false && $env !== '' ? $env : (string)(kget('config/ai_key') ?? '');
+}
+function aiStatus(): array
+{
+    return [
+        'sdk' => is_file(__DIR__ . '/vendor/autoload.php'),
+        'key' => aiKey() !== '',
+        'source' => getenv('ANTHROPIC_API_KEY') ? 'server' : (kget('config/ai_key') !== null ? 'app' : ''),
+    ];
+}
+function aiRecipes(array $f): array
+{
+    if (!is_file(__DIR__ . '/vendor/autoload.php')) fail('Für KI-Rezepte fehlt auf dem Server noch einmalig „composer install“ (siehe Anleitung).', 503);
+    $key = aiKey();
+    if ($key === '') fail('Für KI-Rezepte bitte zuerst in den Einstellungen einen Anthropic-Schlüssel eintragen.', 400);
+    require_once __DIR__ . '/vendor/autoload.php';
+    @set_time_limit(180);
+
+    $diet = in_array($f['diet'] ?? '', TABLES['recipes']['diet'], true) ? $f['diet'] : 'omnivor';
+    $count = max(1, min(8, (int)($f['count'] ?? 3)));
+    $kcal = max(0, min(5000, (int)($f['kcal'] ?? 0)));
+    $persons = max(1, min(12, (int)($f['persons'] ?? 2)));
+    $perDish = ($f['per'] ?? '') === 'gericht';
+    $meals = array_values(array_intersect(MEALS, (array)($f['meals'] ?? [])));
+    $time = (int)($f['time'] ?? 0);
+    $kid = !empty($f['kid']);
+    $avoid = array_slice(array_map(fn($x) => mb_substr((string)$x, 0, 60), (array)($f['avoid'] ?? [])), 0, 40);
+
+    $dietText = [
+        'vegan' => 'vegan (keine tierischen Produkte)',
+        'vegetarisch' => 'vegetarisch (kein Fleisch, kein Fisch)',
+        'pescetarisch' => 'pescetarisch (Fisch und Meeresfrüchte erlaubt, kein Fleisch)',
+        'omnivor' => 'ohne Einschränkung (gern auch mit Fleisch)',
+    ][$diet];
+    $mealNames = ['fruehstueck' => 'Frühstück', 'mittag' => 'Mittagessen', 'abend' => 'Abendessen'];
+    $wishes = ["Ernährung: $dietText"];
+    if ($kcal) $wishes[] = $perDish ? "höchstens $kcal kcal für das ganze Gericht ($persons Portionen), also höchstens " . intdiv($kcal, $persons) . ' kcal pro Portion' : "höchstens $kcal kcal pro Portion";
+    if ($meals) $wishes[] = 'Mahlzeit: ' . implode(' oder ', array_map(fn($m) => $mealNames[$m], $meals));
+    if ($time) $wishes[] = "Zubereitung in höchstens $time Minuten";
+    if ($kid) $wishes[] = 'kinderfreundlich (mild, einfach)';
+    if ($avoid) $wishes[] = 'nicht diese Gerichte (kennen wir schon): ' . implode(', ', $avoid);
+
+    $system = "Du schlägst einer Familie in Deutschland Rezepte vor. Schreibe auf Deutsch.\n"
+        . "Verwende Zutaten, die es in einem normalen deutschen Supermarkt gibt, und realistische Mengen.\n"
+        . "Gib alle Mengen PRO PERSON an (q). Einheiten nur: g, ml, Stk., EL, TL, Zehe, Prise, Bund, Scheibe, Dose, Rolle.\n"
+        . "Ordne jede Zutat genau einer Supermarkt-Kategorie zu. Grundzutaten, die man meist im Haus hat (Salz, Pfeffer, Öl, Zucker, Gewürze, Brühe), markierst du mit pantry=true.\n"
+        . "kcal ist eine ehrliche Schätzung pro Portion. Halte die Kalorien- und Zeitgrenzen ein.\n"
+        . "Die Zubereitung besteht aus 3 bis 6 kurzen, klaren Schritten.";
+    $schema = [
+        'type' => 'object',
+        'properties' => [
+            'recipes' => [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'object',
+                    'properties' => [
+                        'name' => ['type' => 'string'],
+                        'diet' => ['type' => 'string', 'enum' => TABLES['recipes']['diet']],
+                        'meals' => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => MEALS]],
+                        'time_minutes' => ['type' => 'integer'],
+                        'kcal_per_portion' => ['type' => 'integer'],
+                        'kid_friendly' => ['type' => 'boolean'],
+                        'ingredients' => [
+                            'type' => 'array',
+                            'items' => [
+                                'type' => 'object',
+                                'properties' => [
+                                    'name' => ['type' => 'string'],
+                                    'q' => ['type' => 'number'],
+                                    'unit' => ['type' => 'string'],
+                                    'category' => ['type' => 'string', 'enum' => SHOP_CATS],
+                                    'pantry' => ['type' => 'boolean'],
+                                ],
+                                'required' => ['name', 'q', 'unit', 'category', 'pantry'],
+                                'additionalProperties' => false,
+                            ],
+                        ],
+                        'steps' => ['type' => 'array', 'items' => ['type' => 'string']],
+                    ],
+                    'required' => ['name', 'diet', 'meals', 'time_minutes', 'kcal_per_portion', 'kid_friendly', 'ingredients', 'steps'],
+                    'additionalProperties' => false,
+                ],
+            ],
+        ],
+        'required' => ['recipes'],
+        'additionalProperties' => false,
+    ];
+
+    try {
+        $client = new \Anthropic\Client(
+            apiKey: $key,
+            requestOptions: ['transporter' => new \GuzzleHttp\Client(['timeout' => 150.0]), 'maxRetries' => 1],
+        );
+        $message = $client->beta->messages->create(
+            model: AI_MODEL,
+            maxTokens: 16000,
+            system: $system,
+            messages: [['role' => 'user', 'content' => "Schlage genau $count verschiedene Rezepte vor.\nWünsche:\n- " . implode("\n- ", $wishes)]],
+            outputConfig: [
+                'effort' => 'low',
+                'format' => ['type' => 'json_schema', 'schema' => $schema],
+            ],
+            // Lehnt das Modell aus Sicherheitsgründen ab, versucht die API es selbst mit einem Ersatzmodell
+            fallbacks: 'default',
+            betas: ['server-side-fallback-2026-07-01'],
+        );
+    } catch (\Anthropic\Core\Exceptions\AuthenticationException $e) {
+        fail('Der KI-Schlüssel wird nicht akzeptiert. Bitte in den Einstellungen prüfen.', 502);
+    } catch (\Anthropic\Core\Exceptions\RateLimitException | \Anthropic\Core\Exceptions\OverloadedException $e) {
+        fail('Die KI ist gerade ausgelastet. Bitte gleich nochmal versuchen.', 503);
+    } catch (\Anthropic\Core\Exceptions\APIStatusException $e) {
+        error_log('Familien-App KI: ' . $e->getMessage());
+        fail('Die KI hat einen Fehler gemeldet. Bitte später nochmal versuchen.', 502);
+    } catch (\Anthropic\Core\Exceptions\APIConnectionException $e) {
+        fail('Die KI ist nicht erreichbar (Internet oder Zeitüberschreitung).', 504);
+    }
+
+    if ($message->stopReason === 'refusal') fail('Die KI hat diese Anfrage abgelehnt. Bitte die Wünsche anders formulieren.', 422);
+    if ($message->stopReason === 'max_tokens') fail('Die Antwort der KI war zu lang. Bitte weniger Vorschläge anfordern.', 502);
+    $text = '';
+    foreach ($message->content as $block) {
+        if ($block->type === 'text') { $text = $block->text; break; }
+    }
+    $json = json_decode($text, true);
+    if (!is_array($json['recipes'] ?? null)) fail('Die Antwort der KI war nicht lesbar. Bitte nochmal versuchen.', 502);
+
+    $out = [];
+    foreach ($json['recipes'] as $i => $r) {
+        if (!is_array($r)) continue;
+        $c = clean('recipes', [
+            'name' => $r['name'] ?? '', 'diet' => $r['diet'] ?? $diet, 'meals' => $r['meals'] ?? [],
+            'time' => $r['time_minutes'] ?? 0, 'kcal' => $r['kcal_per_portion'] ?? 0, 'kid' => $r['kid_friendly'] ?? false,
+            'ing' => array_map(fn($x) => ['n' => $x['name'] ?? '', 'q' => $x['q'] ?? 0, 'u' => $x['unit'] ?? '', 'c' => $x['category'] ?? '', 'p' => $x['pantry'] ?? false], is_array($r['ingredients'] ?? null) ? $r['ingredients'] : []),
+            'steps' => is_array($r['steps'] ?? null) ? $r['steps'] : [],
+            'source' => 'ai',
+        ], []);
+        if (($c['name'] ?? '') === '' || !$c['ing']) continue;
+        // Nur Rezepte, die zur gewählten Ernährung passen (vegan passt z. B. auch zu vegetarisch)
+        $okDiets = ['vegan' => ['vegan'], 'vegetarisch' => ['vegan', 'vegetarisch'], 'pescetarisch' => ['vegan', 'vegetarisch', 'pescetarisch'], 'omnivor' => TABLES['recipes']['diet']][$diet];
+        if (!in_array($c['diet'] ?? '', $okDiets, true)) continue;
+        $out[] = array_merge($c, ['id' => 'ai' . $i . bin2hex(random_bytes(3))]);
+    }
+    if (!$out) fail('Die KI hat keine passenden Rezepte geliefert. Bitte nochmal versuchen.', 502);
+    return ['recipes' => $out];
+}
+
 /* ---------- Anfragen ---------- */
 function out(array $data, int $status = 200, array $extra = []): never
 {
@@ -392,6 +579,12 @@ function handle(): never
         // Sicherung als Datei herunterladen
         if (!currentUser()) fail('Nicht angemeldet', 401);
         out(exportData(), 200, ['Content-Disposition: attachment; filename="familienapp-sicherung-' . date('Y-m-d') . '.json"']);
+    }
+
+    if ($action === 'ai_recipes') {
+        $post();
+        if (!currentUser()) fail('Nicht angemeldet', 401);
+        out(aiRecipes(is_array($body['filter'] ?? null) ? $body['filter'] : []));
     }
 
     db()->beginTransaction();
@@ -521,6 +714,46 @@ function route(string $action, array $body, callable $post): array
                 if ($b && (int)$b['task_id']) kdel('tasks/' . $b['task_id']);
             }
             kdel("$table/$delId");
+            return state($me);
+        }
+
+        case 'add_shopping': {
+            // Mehrere Artikel auf einmal, z. B. die Zutaten eines Rezepts
+            $post();
+            $items = is_array($body['items'] ?? null) ? array_slice($body['items'], 0, 100) : [];
+            $base = newId();
+            foreach (array_values($items) as $i => $raw) {
+                if (!is_array($raw)) continue;
+                $data = clean('shopping', $raw, $userIds);
+                if (($data['name'] ?? '') === '') continue;
+                if (!in_array($data['category'] ?? '', SHOP_CATS, true)) $data['category'] = 'Sonstiges';
+                $nid = $base + $i;
+                ksetJson("shopping/$nid", array_merge(DEFAULTS['shopping'], $data, ['id' => $nid, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]));
+            }
+            return state($me);
+        }
+
+        case 'favorite': {
+            // Merken / nicht mehr merken
+            $post();
+            $ref = preg_replace('/[^a-z0-9]/i', '', (string)($body['ref'] ?? ''));
+            if ($ref === '') fail('Unbekanntes Rezept');
+            $hit = current(array_filter(klist('favorites'), fn($f) => $f['ref'] === $ref));
+            if (!empty($body['on']) && !$hit) {
+                $nid = newId();
+                ksetJson("favorites/$nid", ['ref' => $ref, 'id' => $nid, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]);
+            }
+            if (empty($body['on']) && $hit) kdel('favorites/' . $hit['id']);
+            return state($me);
+        }
+
+        case 'ai_key': {
+            // KI-Schlüssel speichern oder löschen. Er wird nie wieder an die App geschickt.
+            $post();
+            $key = trim((string)($body['key'] ?? ''));
+            if ($key === '') { kdel('config/ai_key'); return state($me); }
+            if (!preg_match('/^sk-ant-[A-Za-z0-9_\-]{20,}$/', $key)) fail('Das sieht nicht wie ein Anthropic-Schlüssel aus (beginnt mit sk-ant-).');
+            kset('config/ai_key', $key);
             return state($me);
         }
 

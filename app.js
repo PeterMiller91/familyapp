@@ -52,7 +52,7 @@ async function api(action, body) {
 
 /* ---------- Offline: letzter Stand + Warteschlange für Änderungen ---------- */
 const STATE_KEY = 'familie:state', OUTBOX_KEY = 'familie:outbox';
-const QUEUEABLE = new Set(['save', 'delete', 'clear_shopping', 'clear_tasks']);
+const QUEUEABLE = new Set(['save', 'delete', 'clear_shopping', 'clear_tasks', 'add_shopping', 'favorite']);
 let outbox = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
 function saveLocalState(st) {
   try { localStorage.setItem(STATE_KEY, JSON.stringify({ at: Date.now(), st })); } catch (e) { /* Speicher voll */ }
@@ -73,12 +73,26 @@ const LOCAL_DEFAULTS = {
   reminders: { owner: 0, time: '09:00', repeat: 'none', note: '' },
   blocks: { kind: 'cat', category: '', owner: 0, color_by: 'person', repeat: 'none', remind: 'none', note: '', task_id: 0 },
   categories: { color: '#0D9488' },
+  recipes: { diet: 'vegetarisch', meals: ['mittag', 'abend'], time: 30, kcal: 0, kid: 0, ing: [], steps: [], source: 'own' },
 };
+/* Wartende Neuanlage zu einer vorläufigen (negativen) ID finden */
+function queuedCreate(tmp) {
+  for (const o of outbox) {
+    if (o.action === 'save' && o.body.tmp === tmp) return { o, item: o.body.item };
+    if (o.action === 'add_shopping') { const i = (o.body.tmps || []).indexOf(tmp); if (i >= 0) return { o, item: o.body.items[i], i }; }
+  }
+  return null;
+}
 /* Änderung sofort auf dem Gerät zeigen. true = in eine wartende Änderung eingearbeitet */
 function applyLocal(action, body) {
   const stamp = new Date().toLocaleString('sv-SE').slice(0, 19);
   const list = (t) => S[t] || (S[t] = []);
-  const dropCreate = (tmp) => { outbox = outbox.filter((o) => !(o.action === 'save' && o.body.tmp === tmp)); };
+  const dropCreate = (tmp) => {
+    const q = queuedCreate(tmp);
+    if (!q) return;
+    if (q.o.action === 'save') outbox = outbox.filter((o) => o !== q.o);
+    else { q.o.body.items.splice(q.i, 1); q.o.body.tmps.splice(q.i, 1); if (!q.o.body.items.length) outbox = outbox.filter((o) => o !== q.o); }
+  };
   if (action === 'save') {
     const id = +body.item.id || 0;
     if (id) {
@@ -86,8 +100,8 @@ function applyLocal(action, body) {
       if (x) Object.assign(x, body.item, { updated_at: stamp });
       if (id < 0) {
         // Eintrag wurde offline angelegt: Änderung in die wartende Neuanlage übernehmen
-        const q = outbox.find((o) => o.action === 'save' && o.body.tmp === id);
-        if (q) { const { id: _ignored, ...rest } = body.item; Object.assign(q.body.item, rest); }
+        const q = queuedCreate(id);
+        if (q) { const { id: _ignored, ...rest } = body.item; Object.assign(q.item, rest); }
         return true;
       }
       return false;
@@ -105,6 +119,17 @@ function applyLocal(action, body) {
     if (b && +b.task_id) S.tasks = list('tasks').filter((t) => +t.id !== +b.task_id);
     S[body.table] = list(body.table).filter((i) => +i.id !== id);
     if (id < 0) { dropCreate(id); return true; }
+    return false;
+  }
+  if (action === 'add_shopping') {
+    const base = -(Date.now() * 10);
+    body.tmps = body.items.map((_, i) => base - i);
+    body.items.forEach((it, i) => list('shopping').push({ ...LOCAL_DEFAULTS.shopping, ...it, id: body.tmps[i], created_by: me(), created_at: stamp, updated_at: stamp }));
+    return false;
+  }
+  if (action === 'favorite') {
+    S.favorites = (S.favorites || []).filter((f) => f.ref !== body.ref);
+    if (body.on) S.favorites.push({ ref: body.ref, id: -(Date.now() * 10) });
     return false;
   }
   if (action === 'clear_shopping') {
@@ -466,7 +491,7 @@ function render() {
   const r = route();
   if (UI.sel && (r !== 'kalender' || UI.calMode !== 'tag')) UI.sel = null;
   $$('#tabs a').forEach((a) => { if (a.dataset.tab === r) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  const views = { start: viewStart, einkauf: viewShopping, kalender: viewCalendar, aufgaben: viewTasks, erinnerungen: viewReminders };
+  const views = { start: viewStart, einkauf: viewShopping, kalender: viewCalendar, aufgaben: viewTasks, rezepte: viewRecipes, erinnerungen: viewReminders };
   const scroll = window.scrollY;
   const keepScroll = render.last === r;
   const app = $('#app');
@@ -584,6 +609,345 @@ function agendaRow(o) {
     <span class="meta">${timeLabel(o)} · ${o.block && o.cat ? h(o.cat) + ' · ' : ''}${h(uname(o.owner))}</span></span></button>`;
 }
 
+/* ---------- Rezepte ---------- */
+const DIETS = [['vegan', 'Vegan', '#16A34A'], ['vegetarisch', 'Vegetarisch', '#65A30D'], ['pescetarisch', 'Pescetarisch', '#0284C7'], ['omnivor', 'Omnivor', '#C2410C']];
+const DIET_OK = { vegan: ['vegan'], vegetarisch: ['vegan', 'vegetarisch'], pescetarisch: ['vegan', 'vegetarisch', 'pescetarisch'], omnivor: ['vegan', 'vegetarisch', 'pescetarisch', 'omnivor'] };
+const MEAL_NAMES = { fruehstueck: 'Frühstück', mittag: 'Mittagessen', abend: 'Abendessen' };
+const dietName = (d) => DIETS.find((x) => x[0] === d)?.[1] || d;
+const dietColor = (d) => DIETS.find((x) => x[0] === d)?.[2] || '#78716C';
+UI.rz = { diet: 'vegetarisch', persons: 2, count: 5, per: 'portion', kcal: 600, meals: ['abend'], time: 30, kid: false, ...JSON.parse(localStorage.getItem('rz') || '{}') };
+UI.rzView = 'filter';
+UI.rzResults = [];
+UI.rzSeen = new Set();
+UI.rzAi = {};
+UI.rzOff = new Set();
+const saveRz = () => localStorage.setItem('rz', JSON.stringify(UI.rz));
+let BUILTIN = null;
+function loadBuiltin() {
+  if (BUILTIN || loadBuiltin.busy) return;
+  loadBuiltin.busy = true;
+  fetch('rezepte.json').then((r) => r.json()).then((j) => { BUILTIN = j.recipes || []; if (route() === 'rezepte') render(); })
+    .catch(() => { BUILTIN = []; toast('Die Rezeptsammlung konnte nicht geladen werden.'); }).finally(() => { loadBuiltin.busy = false; });
+}
+const ownRecipes = () => (S.recipes || []).map((r) => ({ ...r, id: 'r' + r.id, dbId: r.id, own: true, kid: !!+r.kid }));
+const allRecipes = () => [...(BUILTIN || []), ...ownRecipes()];
+const favSet = () => new Set((S.favorites || []).map((f) => f.ref));
+const findRecipe = (id) => UI.rzAi[id] || allRecipes().find((r) => r.id === id);
+function recipeFits(r, f) {
+  if (!DIET_OK[f.diet].includes(r.diet)) return false;
+  if (f.kcal && +r.kcal && (f.per === 'portion' ? +r.kcal > f.kcal : +r.kcal * f.persons > f.kcal)) return false;
+  if (f.meals.length && (r.meals || []).length && !r.meals.some((m) => f.meals.includes(m))) return false;
+  if (f.time && +r.time > f.time) return false;
+  if (f.kid && !r.kid) return false;
+  return true;
+}
+function kcalHint(k) {
+  const f = UI.rz;
+  return f.per === 'portion' ? `= ca. ${k * f.persons} kcal für das ganze Gericht (${f.persons} Pers.)` : `= ca. ${Math.round(k / f.persons)} kcal pro Portion`;
+}
+function pickRecipes() {
+  const pool = allRecipes().filter((r) => recipeFits(r, UI.rz));
+  const shuffle = (a) => a.map((x) => [Math.random(), x]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+  let fresh = shuffle(pool.filter((r) => !UI.rzSeen.has(r.id)));
+  if (fresh.length < UI.rz.count) { UI.rzSeen.clear(); fresh = [...fresh, ...shuffle(pool.filter((r) => !fresh.includes(r)))]; }
+  UI.rzResults = fresh.slice(0, UI.rz.count);
+  UI.rzResults.forEach((r) => UI.rzSeen.add(r.id));
+  UI.rzPool = pool.length;
+  UI.rzFromAi = false;
+}
+/* Mengen hübsch: 150 g, 1,5 Stk., 2 Zehen */
+const fmtNum = (n) => (Math.round(n * 100) / 100).toLocaleString('de-DE');
+function fmtAmount(q, u, persons) {
+  if (!+q) return u || '';
+  let n = q * persons;
+  if (u === 'g' || u === 'ml') n = n >= 100 ? Math.round(n / 10) * 10 : Math.max(5, Math.round(n / 5) * 5);
+  else if (['Stk.', 'EL', 'TL', 'Zehe', 'Scheibe', 'Dose', 'Prise'].includes(u)) n = Math.ceil(n * 2) / 2;
+  else n = Math.ceil(n * 4) / 4;
+  if (u === 'g' && n >= 1000) return `${fmtNum(n / 1000)} kg`;
+  if (u === 'ml' && n >= 1000) return `${fmtNum(n / 1000)} l`;
+  const plural = { Zehe: 'Zehen', Scheibe: 'Scheiben', Dose: 'Dosen', Prise: 'Prisen', Rolle: 'Rollen' };
+  return `${fmtNum(n)} ${n > 1 && plural[u] ? plural[u] : u}`.trim();
+}
+const thumb = (r) => `<span class="rz-thumb" style="--bc:${dietColor(r.diet)}" aria-hidden="true">${h(r.name.charAt(0))}</span>`;
+function recipeCard(r, favs) {
+  const fav = favs.has(r.id);
+  return `<div class="rz-card">${thumb(r)}
+    <button class="rz-body" data-rz="open" data-v="${h(r.id)}">
+      <b>${h(r.name)}</b>
+      <span class="meta">${+r.kcal ? `${r.kcal} kcal/Portion · ` : ''}${r.time} Min.</span>
+      <span class="rz-tags"><span class="rz-diet" style="--bc:${dietColor(r.diet)}">${dietName(r.diet)}</span>${r.source === 'ai' ? '<span class="rz-ai">KI</span>' : ''}${r.own && r.source !== 'ai' ? '<span class="rz-ai">Eigenes</span>' : ''}<span class="muted">${r.ing.length} Zutaten</span></span>
+    </button>
+    ${UI.rzAi[r.id] ? '' : `<button class="rz-fav ${fav ? 'on' : ''}" data-rz="fav" data-v="${h(r.id)}" aria-pressed="${fav}" aria-label="${h(r.name)} ${fav ? 'nicht mehr merken' : 'merken'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg></button>`}
+  </div>`;
+}
+const aiReady = () => S.ai?.sdk && S.ai?.key;
+function viewRecipes() {
+  loadBuiltin();
+  if (!BUILTIN) return `${header('Rezepte', 'Was kochen wir?')}<div class="card"><div class="empty">Rezepte werden geladen …</div></div>`;
+  const v = UI.rzView;
+  if (v === 'detail' && UI.rzCur) return recipeDetail();
+  if (v === 'results') return recipeResults();
+  if (v === 'favs') return recipeFavs();
+  return recipeFilter();
+}
+function recipeFilter() {
+  const f = UI.rz;
+  const chip = (on, act, val, label, extra = '') => `<button class="rz-chip ${on ? 'on' : ''}" data-rz="${act}" data-v="${val}" aria-pressed="${on}">${extra}${label}</button>`;
+  const kMin = f.per === 'portion' ? 300 : 600, kMax = f.per === 'portion' ? 1200 : 4000;
+  const k = Math.min(kMax, Math.max(kMin, f.kcal));
+  const n = allRecipes().filter((r) => recipeFits(r, f)).length;
+  return `${header('Rezepte', 'Was kochen wir?', `<button class="btn sm rz-favbtn" data-rz="favs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg>Favoriten</button>`)}
+  <div class="card stack rz-filter">
+    <div class="field"><span>Ernährung</span><div class="rz-grid2">${DIETS.map(([d, l, c]) => chip(f.diet === d, 'diet', d, l, `<i style="background:${c}"></i>`)).join('')}</div></div>
+    <div class="rz-grid2">
+      <div class="field"><span>Personen</span><div class="stepper"><button data-rz="pers" data-v="-1" aria-label="Weniger Personen">−</button><b>${f.persons}</b><button data-rz="pers" data-v="1" aria-label="Mehr Personen">+</button></div></div>
+      <div class="field"><span>Anzahl Vorschläge</span><div class="seg3">${[3, 5, 8].map((c) => `<button data-rz="count" data-v="${c}" aria-pressed="${f.count === c}">${c}</button>`).join('')}</div></div>
+    </div>
+    <div class="field">
+      <div class="row-between"><span class="flabel">Kalorien höchstens</span><div class="cmode"><button data-rz="per" data-v="portion" aria-pressed="${f.per === 'portion'}">je Portion</button><button data-rz="per" data-v="gericht" aria-pressed="${f.per === 'gericht'}">je Gericht</button></div></div>
+      <div class="rz-range"><input type="range" id="rzKcal" min="${kMin}" max="${kMax}" step="50" value="${k}" aria-label="Kalorien höchstens"><b id="rzKcalLbl">${k} kcal</b></div>
+      <span class="hint" id="rzKcalHint">${kcalHint(k)}</span>
+    </div>
+    <div class="field"><span>Mahlzeit</span><div class="rz-wrap">${Object.entries(MEAL_NAMES).map(([m, l]) => chip(f.meals.includes(m), 'meal', m, l)).join('')}</div></div>
+    <div class="field"><span>Zeit &amp; Extras</span><div class="rz-wrap">${[[20, '≤ 20 Min.'], [30, '≤ 30 Min.'], [45, '≤ 45 Min.']].map(([t, l]) => chip(f.time === t, 'time', t, l)).join('')}${chip(f.kid, 'kid', '1', 'Kinderfreundlich')}</div></div>
+  </div>
+  <button class="btn primary block rz-go" data-rz="go"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>${f.count} Vorschläge anzeigen</button>
+  <p class="hint" style="text-align:center;margin:8px 0 0">${n} passende Rezepte in der Sammlung</p>
+  ${aiReady() ? `<button class="btn block rz-aibtn" data-rz="ai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>Neue Ideen von der KI</button>`
+    : `<p class="hint" style="text-align:center">KI-Vorschläge: <button class="link" data-act="settings">in den Einstellungen einrichten</button></p>`}`;
+}
+function recipeResults() {
+  const f = UI.rz, favs = favSet();
+  const chips = [dietName(f.diet), `${f.persons} ${f.persons === 1 ? 'Person' : 'Personen'}`, `≤ ${f.kcal} kcal/${f.per === 'portion' ? 'Portion' : 'Gericht'}`,
+    f.meals.map((m) => MEAL_NAMES[m]).join(', '), f.time ? `≤ ${f.time} Min.` : '', f.kid ? 'Kinderfreundlich' : ''].filter(Boolean);
+  const list = UI.rzResults;
+  const busy = UI.rzBusy;
+  return `<div class="rz-top"><button class="link rz-back" data-rz="back" data-v="filter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Filter</button>
+    <h2>${busy ? 'KI denkt nach …' : UI.rzFromAi ? `${list.length} KI-Vorschläge` : `${list.length} Vorschläge`}</h2>
+    <button class="btn sm" data-rz="${UI.rzFromAi ? 'ai' : 'go'}" ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Neue</button></div>
+  <div class="rz-chips">${chips.map((c) => `<span>${h(c)}</span>`).join('')}</div>
+  ${busy ? `<div class="card rz-busy"><span class="spinner" aria-hidden="true"></span><div><b>Die KI denkt sich Rezepte aus …</b><div class="muted">Das dauert meist 20–60 Sekunden.</div></div></div>` : ''}
+  <div class="stack" style="gap:10px">${list.map((r) => recipeCard(r, favs)).join('')}</div>
+  ${!busy && !list.length ? emptyState('basket', 'Nichts Passendes gefunden', 'Lockere die Filter etwas, z. B. Kalorien oder Zeit.') : ''}
+  ${!busy && !UI.rzFromAi && UI.rzPool < f.count ? `<p class="hint" style="text-align:center">Nur ${UI.rzPool} Rezepte in der Sammlung passen.</p>` : ''}
+  ${!busy && aiReady() && !UI.rzFromAi ? `<button class="btn block rz-aibtn" data-rz="ai" style="margin-top:12px"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/></svg>${f.count} Vorschläge von der KI</button>` : ''}
+  ${!busy && UI.rzFromAi ? `<button class="btn block" data-rz="go" style="margin-top:12px">Zurück zur Rezeptsammlung</button>` : ''}`;
+}
+function recipeFavs() {
+  const favs = favSet();
+  const all = allRecipes();
+  const fav = all.filter((r) => favs.has(r.id));
+  const own = ownRecipes().filter((r) => !favs.has(r.id));
+  return `<div class="rz-top"><button class="link rz-back" data-rz="back" data-v="filter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Rezepte</button><h2>Favoriten</h2>
+    <button class="btn sm" data-rz="new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Eigenes</button></div>
+  <div class="stack" style="gap:10px">${fav.map((r) => recipeCard(r, favs)).join('') || emptyState('relax', 'Noch keine Favoriten', 'Tippe bei einem Rezept auf das Herz, dann steht es hier.')}</div>
+  ${own.length ? `<div class="section-title" style="margin-top:18px">Eigene Rezepte</div><div class="stack" style="gap:10px">${own.map((r) => recipeCard(r, favs)).join('')}</div>` : ''}`;
+}
+function recipeDetail() {
+  const r = UI.rzCur, p = UI.rzPersons;
+  const favs = favSet(), fav = favs.has(r.id);
+  const n = r.ing.length - r.ing.filter((_, i) => UI.rzOff.has(i)).length;
+  return `<div class="rz-top"><button class="link rz-back" data-rz="back" data-v="${UI.rzBack || 'results'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Zurück</button><span></span>
+    ${UI.rzAi[r.id] ? `<button class="btn sm" data-rz="saveAi">Speichern</button>` : `<button class="rz-fav ${fav ? 'on' : ''}" data-rz="fav" data-v="${h(r.id)}" aria-pressed="${fav}" aria-label="${fav ? 'Nicht mehr merken' : 'Merken'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg></button>`}</div>
+  <div class="rz-hero" style="--bc:${dietColor(r.diet)}"><span class="rz-thumb big" aria-hidden="true">${h(r.name.charAt(0))}</span>
+    <div><h1>${h(r.name)}</h1><div class="meta">${dietName(r.diet)} · ${r.time} Min.${(r.meals || []).length ? ' · ' + r.meals.map((m) => MEAL_NAMES[m]).join(', ') : ''}${r.source === 'ai' ? ' · KI-Rezept' : ''}</div></div></div>
+  <div class="rz-grid2" style="margin-top:12px">
+    <div class="card stepper-card"><button data-rz="dpers" data-v="-1" aria-label="Weniger Personen">−</button><span><b>${p}</b><small>${p === 1 ? 'Person' : 'Personen'}</small></span><button data-rz="dpers" data-v="1" aria-label="Mehr Personen">+</button></div>
+    <div class="card rz-kcal">${+r.kcal ? `<b>${r.kcal} kcal</b><small>pro Portion · ${r.kcal * p} kcal gesamt</small>` : '<b>– kcal</b><small>keine Angabe</small>'}</div>
+  </div>
+  <div class="row-between" style="margin:16px 2px 6px"><b>Zutaten</b><span class="hint">Haken weg = habe ich schon</span></div>
+  <div class="list rz-ing">${r.ing.map((x, i) => `<label class="li"><input type="checkbox" class="check" data-rzing="${i}" ${UI.rzOff.has(i) ? '' : 'checked'}><span class="grow name">${h(x.n)}</span><span class="amount">${h(fmtAmount(x.q, x.u, p))}</span></label>`).join('')}</div>
+  <button class="btn primary block rz-go" data-rz="toShop" ${n ? '' : 'disabled'} style="margin-top:12px"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.5 12h12L22 7H6"/></svg>${n} ${n === 1 ? 'Zutat' : 'Zutaten'} auf die Einkaufsliste</button>
+  <button class="btn block" data-rz="plan" style="margin-top:8px"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Im Kalender einplanen</button>
+  ${(r.steps || []).length ? `<div class="section-title" style="margin-top:18px">Zubereitung</div><ol class="card rz-steps">${r.steps.map((st) => `<li>${h(st)}</li>`).join('')}</ol>` : ''}
+  ${r.own ? `<div class="btns" style="margin-top:12px"><button class="btn" data-rz="edit">Bearbeiten</button><button class="btn danger" data-rz="del">Löschen</button></div>` : ''}
+  ${r.source === 'ai' ? '<p class="hint" style="margin-top:10px">Kalorien und Mengen sind von der KI geschätzt.</p>' : ''}`;
+}
+function openRecipe(id, back) {
+  const r = findRecipe(id);
+  if (!r) return;
+  UI.rzCur = r;
+  UI.rzBack = back || UI.rzView;
+  UI.rzPersons = UI.rz.persons;
+  UI.rzOff = new Set(r.ing.map((x, i) => (x.p ? i : -1)).filter((i) => i >= 0));
+  UI.rzView = 'detail';
+  render();
+  window.scrollTo(0, 0);
+}
+async function recipeAction(act, v, el) {
+  const f = UI.rz;
+  switch (act) {
+    case 'diet': f.diet = v; break;
+    case 'pers': f.persons = Math.max(1, Math.min(12, f.persons + +v)); break;
+    case 'count': f.count = +v; break;
+    case 'per':
+      if (f.per !== v) f.kcal = v === 'gericht' ? Math.round((f.kcal * f.persons) / 50) * 50 : Math.round(f.kcal / f.persons / 50) * 50;
+      f.per = v; break;
+    case 'meal': f.meals = f.meals.includes(v) ? f.meals.filter((m) => m !== v) : [...f.meals, v]; break;
+    case 'time': f.time = f.time === +v ? 0 : +v; break;
+    case 'kid': f.kid = !f.kid; break;
+    case 'go': pickRecipes(); UI.rzView = 'results'; saveRz(); render(); return window.scrollTo(0, 0);
+    case 'back': UI.rzView = v; render(); return window.scrollTo(0, 0);
+    case 'favs': UI.rzView = 'favs'; render(); return window.scrollTo(0, 0);
+    case 'open': return openRecipe(v);
+    case 'fav': {
+      const on = !favSet().has(v);
+      await mutate('favorite', { ref: v, on });
+      toast(on ? 'Gemerkt ♥' : 'Aus den Favoriten entfernt');
+      return;
+    }
+    case 'dpers': UI.rzPersons = Math.max(1, Math.min(12, UI.rzPersons + +v)); return render();
+    case 'toShop': return recipeToShop();
+    case 'plan': {
+      const r = UI.rzCur, meal = (r.meals || [])[0];
+      const time = meal === 'fruehstueck' ? '08:00' : meal === 'mittag' ? '12:30' : '18:30';
+      return openForm('termin', null, { title: `Kochen: ${r.name}`, date: today(), start_time: time, note: `Für ${UI.rzPersons} Personen` });
+    }
+    case 'ai': return recipeAi();
+    case 'saveAi': return recipeSaveAi();
+    case 'new': return openRecipeForm();
+    case 'edit': return openRecipeForm(UI.rzCur);
+    case 'del':
+      if (!confirm(`Rezept „${UI.rzCur.name}“ löschen?`)) return;
+      if (await del('recipes', UI.rzCur.dbId)) { UI.rzView = 'favs'; render(); }
+      return;
+  }
+  saveRz();
+  render();
+}
+async function recipeToShop() {
+  const r = UI.rzCur, p = UI.rzPersons;
+  const tag = r.name.length > 22 ? r.name.slice(0, 21) + '…' : r.name;
+  const items = r.ing.filter((_, i) => !UI.rzOff.has(i)).map((x) => ({
+    name: x.n, amount: fmtAmount(x.q, x.u, p), recipe: tag, category: CATEGORIES.includes(x.c) ? x.c : 'Sonstiges',
+  }));
+  if (!items.length) return;
+  try {
+    const st = await send('add_shopping', { items });
+    if (st && st.users) S = st;
+  } catch (e) { return toast(e.message); }
+  location.hash = '#einkauf';
+  toast(`${items.length} ${items.length === 1 ? 'Zutat' : 'Zutaten'} für „${r.name}“ auf der Einkaufsliste`);
+}
+async function recipeAi() {
+  if (UI.rzBusy) return;
+  if (!navigator.onLine) return toast('Für KI-Vorschläge braucht die App Internet.');
+  const f = UI.rz;
+  UI.rzBusy = true; UI.rzView = 'results'; UI.rzResults = []; UI.rzFromAi = true;
+  render(); window.scrollTo(0, 0);
+  try {
+    const res = await api('ai_recipes', { filter: { ...f, avoid: [...Object.values(UI.rzAi).map((r) => r.name)].slice(-20) } });
+    res.recipes.forEach((r) => { UI.rzAi[r.id] = r; });
+    UI.rzResults = res.recipes;
+  } catch (e) {
+    toast(e.message);
+    UI.rzFromAi = false;
+    pickRecipes();
+  } finally { UI.rzBusy = false; render(); }
+}
+async function recipeSaveAi() {
+  const r = UI.rzCur;
+  const item = { name: r.name, diet: r.diet, meals: r.meals, time: r.time, kcal: r.kcal, kid: r.kid ? 1 : 0, ing: r.ing, steps: r.steps, source: 'ai' };
+  try {
+    const st = await api('save', { table: 'recipes', item });
+    S = st;
+    const saved = [...S.recipes].sort((a, b) => b.id - a.id).find((x) => x.name === r.name);
+    if (saved) await mutate('favorite', { ref: 'r' + saved.id, on: true });
+    delete UI.rzAi[r.id];
+    if (saved) { UI.rzCur = { ...saved, id: 'r' + saved.id, dbId: saved.id, own: true, kid: !!+saved.kid }; }
+    toast('Rezept gespeichert und gemerkt ♥');
+    render();
+  } catch (e) { toast(e.message.includes('Internet') ? 'Zum Speichern braucht die App Internet.' : e.message); }
+}
+
+/* Eigenes Rezept: Zutaten als Text („200 g Mehl“), Mengen für die angegebene Personenzahl */
+const UNIT_MAP = { g: 'g', gramm: 'g', kg: 'kg', ml: 'ml', l: 'l', liter: 'l', el: 'EL', tl: 'TL', 'stk.': 'Stk.', stk: 'Stk.', 'stück': 'Stk.', zehe: 'Zehe', zehen: 'Zehe', prise: 'Prise', prisen: 'Prise', bund: 'Bund', dose: 'Dose', dosen: 'Dose', scheibe: 'Scheibe', scheiben: 'Scheibe', 'pck.': 'Pck.', pck: 'Pck.', packung: 'Pck.', becher: 'Becher', rolle: 'Rolle', glas: 'Glas' };
+const PANTRY = /^(salz|pfeffer|öl|olivenöl|rapsöl|zucker|essig|brühe|gemüsebrühe|paprikapulver|currypulver|zimt|muskat|oregano|thymian|mehl)\b/i;
+const CAT_GUESS = [
+  [/salat|tomate|gurke|paprika|zwiebel|knoblauch|möhre|karotte|kartoffel|zucchini|brokkoli|spinat|lauch|pilz|champignon|apfel|banane|zitrone|limette|beere|kräuter|petersilie|basilikum|schnittlauch|ingwer|avocado|kohl|kürbis|sellerie|aubergine|minze|dill|koriander|rucola/i, 'Obst & Gemüse'],
+  [/brot|brötchen|toast|baguette|ciabatta|tortilla|wrap|bagel|fladen/i, 'Backwaren'],
+  [/milch|joghurt|quark|käse|sahne|butter|ei(er)?\b|eier|schmand|frischkäse|mozzarella|feta|parmesan|tofu|teig|gnocchi|spätzle/i, 'Kühlregal'],
+  [/fleisch|hähnchen|huhn|pute|rind|schwein|hack|schinken|wurst|würstchen|speck|salami|lachs|fisch|thunfisch|garnele|kabeljau/i, 'Fleisch & Fisch'],
+  [/\(tk\)|tiefkühl|gefroren/i, 'Tiefkühl'],
+];
+const guessCat = (n) => (CAT_GUESS.find(([re]) => re.test(n)) || [null, 'Vorrat'])[1];
+function parseIngredients(text, portions) {
+  const frac = { '½': 0.5, '¼': 0.25, '¾': 0.75, '⅓': 1 / 3 };
+  return text.split(/\r?\n/).map((l) => l.trim().replace(/^[-*•]\s*/, '')).filter(Boolean).slice(0, 60).map((line) => {
+    const m = line.match(/^([\d.,/½¼¾⅓]+)?\s*([A-Za-zäöüÄÖÜß.]+)?\s+(.+)$/);
+    let q = 0, u = '', n = line;
+    if (m && m[1]) {
+      const raw = m[1].replace(',', '.');
+      q = frac[raw] ?? (raw.includes('/') ? raw.split('/').reduce((a, b) => +a / +b) : parseFloat(raw)) ?? 0;
+      const unit = UNIT_MAP[(m[2] || '').toLowerCase()];
+      if (unit) { u = unit; n = m[3]; } else { u = 'Stk.'; n = [m[2], m[3]].filter(Boolean).join(' '); }
+      if (u === 'kg') { q *= 1000; u = 'g'; }
+      if (u === 'l') { q *= 1000; u = 'ml'; }
+    }
+    return { n: n.slice(0, 80), q: Math.round((q / portions) * 1000) / 1000, u, c: guessCat(n), ...(PANTRY.test(n) ? { p: 1 } : {}) };
+  });
+}
+const ingToText = (ing, portions) => ing.map((x) => (+x.q ? `${fmtNum(Math.round(x.q * portions * 100) / 100)} ${x.u} ${x.n}`.replace(/\s+/g, ' ') : x.n)).join('\n');
+function openRecipeForm(rec = null) {
+  const r = rec || { name: '', diet: UI.rz.diet, meals: ['abend'], time: 30, kcal: '', ing: [], steps: [] };
+  const portions = 2;
+  openSheet(`<form novalidate>
+    <div class="grip"></div>
+    <div class="sheet-head"><button type="button" data-close>Abbrechen</button><h2>${rec ? 'Rezept bearbeiten' : 'Eigenes Rezept'}</h2><button type="submit" class="save">Speichern</button></div>
+    <div class="stack">
+      <label class="field"><span>Name</span><input name="name" value="${h(r.name)}" placeholder="z. B. Omas Kartoffelsalat" required></label>
+      <div class="frow"><label class="field"><span>Ernährung</span><select name="diet">${opts(Object.fromEntries(DIETS.map(([d, l]) => [d, l])), r.diet)}</select></label>
+      <label class="field" style="flex:0 0 96px"><span>Minuten</span><input type="number" name="time" min="1" max="600" value="${h(r.time)}"></label></div>
+      <div class="field"><span>Mahlzeit</span><div class="rz-wrap">${Object.entries(MEAL_NAMES).map(([m, l]) => `<label class="rz-chip check-chip"><input type="checkbox" name="meal" value="${m}" ${(r.meals || []).includes(m) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>
+      <div class="frow"><label class="field"><span>kcal pro Portion</span><input type="number" name="kcal" min="0" max="5000" value="${h(r.kcal || '')}" placeholder="optional"></label>
+      <label class="field"><span>Mengen für</span><select name="portions">${opts({ 1: '1 Person', 2: '2 Personen', 3: '3 Personen', 4: '4 Personen', 6: '6 Personen' }, String(portions))}</select></label></div>
+      <label class="field"><span>Zutaten – eine pro Zeile</span><textarea name="ing" rows="7" placeholder="200 g Mehl&#10;2 Eier&#10;1 EL Öl&#10;Salz">${h(ingToText(r.ing, portions))}</textarea>
+        <span class="hint">Menge, Einheit, Zutat – z. B. „150 g Feta“. Die Kategorie für die Einkaufsliste erkennt die App selbst.</span></label>
+      <label class="field"><span>Zubereitung – ein Schritt pro Zeile</span><textarea name="steps" rows="5">${h((r.steps || []).join('\n'))}</textarea></label>
+      <p class="error" id="rzErr" hidden></p>
+    </div>
+  </form>`, async (fd) => {
+    const err = $('#rzErr');
+    const name = (fd.get('name') || '').toString().trim();
+    const ing = parseIngredients((fd.get('ing') || '').toString(), +fd.get('portions') || 2);
+    if (!name) { err.textContent = 'Bitte einen Namen eingeben'; err.hidden = false; return false; }
+    if (!ing.length) { err.textContent = 'Bitte mindestens eine Zutat eintragen'; err.hidden = false; return false; }
+    const item = {
+      name, diet: fd.get('diet'), meals: fd.getAll('meal'), time: +fd.get('time') || 30, kcal: +fd.get('kcal') || 0,
+      kid: rec?.kid ? 1 : 0, ing, steps: (fd.get('steps') || '').toString().split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
+      source: rec?.source === 'ai' ? 'ai' : 'own', ...(rec?.dbId ? { id: rec.dbId } : {}),
+    };
+    if (!(await save('recipes', item))) return false;
+    const saved = rec?.dbId ? S.recipes.find((x) => +x.id === +rec.dbId) : [...S.recipes].sort((a, b) => b.id - a.id).find((x) => x.name === name);
+    if (saved) { UI.rzCur = { ...saved, id: 'r' + saved.id, dbId: saved.id, own: true, kid: !!+saved.kid }; UI.rzView = 'detail'; UI.rzBack = 'favs'; UI.rzPersons = UI.rz.persons; UI.rzOff = new Set(saved.ing.map((x, i) => (x.p ? i : -1)).filter((i) => i >= 0)); }
+    location.hash = '#rezepte';
+    render();
+    toast(rec ? 'Rezept gespeichert' : 'Rezept angelegt');
+    return true;
+  });
+}
+
+/* Einstellungen: KI-Schlüssel */
+function aiSettingsCard() {
+  const ai = S.ai || {};
+  const status = !ai.sdk ? '<span class="overdue">Auf dem Server fehlt noch einmalig „composer install“ (siehe Anleitung).</span>'
+    : ai.key ? `Eingerichtet ✓${ai.source === 'server' ? ' (über den Server)' : ''}` : 'Noch kein Schlüssel eingetragen.';
+  return `<div class="card stack" style="gap:10px"><b>KI-Rezepte</b>
+    <span class="hint">${status}</span>
+    ${ai.source === 'server' ? '' : `<label class="field"><span>Anthropic-API-Schlüssel</span><input type="password" id="aiKey" autocomplete="off" placeholder="${ai.key ? '•••••••• gespeichert' : 'sk-ant-…'}"></label>
+    <div class="btns" style="margin-top:0"><button type="button" class="btn primary" id="aiKeySave">Speichern</button>${ai.key ? '<button type="button" class="btn danger" id="aiKeyDel">Entfernen</button>' : ''}</div>`}
+    <span class="hint">Den Schlüssel bekommst du unter console.anthropic.com → „API Keys“. Er bleibt auf eurem Server und wird nicht wieder angezeigt. Eine KI-Suche kostet je nach Anzahl ein paar Cent.</span></div>`;
+}
+function bindAiSettings() {
+  $('#aiKeySave', sheet)?.addEventListener('click', async () => {
+    try { S = await api('ai_key', { key: $('#aiKey', sheet).value }); toast('KI-Schlüssel gespeichert'); sheet.close(); render(); } catch (e) { toast(e.message); }
+  });
+  $('#aiKeyDel', sheet)?.addEventListener('click', async () => {
+    if (!confirm('KI-Schlüssel entfernen?')) return;
+    try { S = await api('ai_key', { key: '' }); toast('KI-Schlüssel entfernt'); sheet.close(); render(); } catch (e) { toast(e.message); }
+  });
+}
+
 /* ---------- Einkauf ---------- */
 function viewShopping() {
   const open = S.shopping.filter((s) => !+s.done);
@@ -620,7 +984,7 @@ function shopRow(s) {
   return `<div class="li ${+s.done ? 'done' : ''}">
     <input type="checkbox" class="check" data-shop="${s.id}" ${+s.done ? 'checked' : ''} aria-label="${h(s.name)} abhaken">
     <button class="grow" data-open="shopping:${s.id}" style="border:0;background:none;text-align:left;display:flex;gap:10px;align-items:center">
-      <span class="name" style="flex:1">${h(s.name)}</span><span class="amount">${h(s.amount)}</span>${avatar(s.created_by)}
+      <span class="name" style="flex:1">${h(s.name)}</span>${s.recipe ? `<span class="rtag" title="für ${h(s.recipe)}">${h(s.recipe)}</span>` : ''}<span class="amount">${h(s.amount)}</span>${avatar(s.created_by)}
     </button>
     <button class="x" data-del="shopping:${s.id}" aria-label="${h(s.name)} löschen">×</button>
   </div>`;
@@ -938,17 +1302,21 @@ function bindView(r) {
       if (prev) $('#shopAdd [name=category]').value = prev.category;
     });
   }
+  if (r === 'rezepte') {
+    $('#rzKcal')?.addEventListener('input', (e) => { $('#rzKcalLbl').textContent = `${e.target.value} kcal`; $('#rzKcalHint').textContent = kcalHint(+e.target.value); });
+  }
   if (r === 'kalender' && UI.calMode === 'tag') {
     const tl = $('#tl');
     const nowM = new Date().getHours() * 60;
     tl.scrollTop = UI.sel ? Math.max(0, UI.sel.start / 60 * 48 - 96) : UI.calDate === today() ? Math.max(0, nowM / 60 * 48 - 96) : 7 * 48;
     if (UI.sel) bindSelection(tl);
   }
-  $('#fab').hidden = !!(UI.sel && r === 'kalender');
+  $('#fab').hidden = !!(UI.sel && r === 'kalender') || (r === 'rezepte' && UI.rzView === 'detail');
   app.onclick = async (ev) => {
-    const b = ev.target.closest('[data-act],[data-open],[data-del],[data-filter],[data-cmode],[data-listfilter],[data-calmode],[data-calnav],[data-day],[data-gotoday]');
+    const b = ev.target.closest('[data-rz],[data-act],[data-open],[data-del],[data-filter],[data-cmode],[data-listfilter],[data-calmode],[data-calnav],[data-day],[data-gotoday]');
     if (!b) return;
     const ds = b.dataset;
+    if (ds.rz) return recipeAction(ds.rz, ds.v, b);
     if (ds.open) { const [tb, id] = ds.open.split(':'); return openItem(tb, +id); }
     if (ds.del) { const [tb, id] = ds.del.split(':'); return del(tb, +id); }
     if (ds.filter) { UI.taskFilter = ds.filter; return render(); }
@@ -1009,6 +1377,8 @@ function bindView(r) {
       await saveAnimated('shopping', { id: +el.dataset.shop, done: el.checked });
     }
     if (el.dataset.task) await toggleTask(+el.dataset.task, el.checked, el);
+    if (el.dataset.rzing !== undefined) { const i = +el.dataset.rzing; if (el.checked) UI.rzOff.delete(i); else UI.rzOff.add(i); render(); }
+    if (el.id === 'rzKcal') { UI.rz.kcal = +el.value; saveRz(); render(); }
   };
 }
 
@@ -1378,6 +1748,7 @@ function openSettings() {
       <span class="hint">${UI.hasRecovery === false ? '<span class="overdue">Es gibt noch keinen Code.</span> ' : ''}Damit könnt ihr ein Passwort zurücksetzen, auch wenn ihr es beide vergessen habt. Ein neuer Code ersetzt den alten.</span>
       <label class="field"><span>Dein Passwort zur Bestätigung</span><input type="password" id="ownPw2" autocomplete="current-password"></label>
       <button type="button" class="btn block" id="codeBtn">${UI.hasRecovery === false ? 'Code erstellen' : 'Neuen Code erstellen'}</button></div>
+    ${aiSettingsCard()}
     <div class="card stack" style="gap:10px"><b>Daten sichern &amp; übertragen</b>
       <span class="hint">Lade eine Sicherung als Datei herunter oder übernimm Daten aus einer anderen Familien-App, z. B. der alten Version auf Netlify.</span>
       <a class="btn block" href="api.php?action=export" download>Sicherung herunterladen</a>
@@ -1409,6 +1780,7 @@ function openSettings() {
     location.reload();
   });
   $('#importBtn').addEventListener('click', () => openImport());
+  bindAiSettings();
 }
 
 /* ---------- Daten übernehmen: von einer anderen Familien-App oder aus einer Sicherungsdatei ---------- */
@@ -1488,7 +1860,7 @@ function openImport() {
   });
 }
 
-$('#fab').addEventListener('click', () => openForm(defaultType()));
+$('#fab').addEventListener('click', () => (route() === 'rezepte' ? openRecipeForm() : openForm(defaultType())));
 
 /* ---------- Hinweise & Benachrichtigungen ---------- */
 function toast(msg) {
@@ -1563,7 +1935,7 @@ async function refresh() {
   if (outbox.length) return flush();
   try {
     const st = await api('state');
-    const changed = JSON.stringify([st.shopping, st.tasks, st.events, st.reminders, st.blocks, st.categories]) !== JSON.stringify([S.shopping, S.tasks, S.events, S.reminders, S.blocks, S.categories]);
+    const changed = JSON.stringify([st.shopping, st.tasks, st.events, st.reminders, st.blocks, st.categories, st.recipes, st.favorites, st.ai]) !== JSON.stringify([S.shopping, S.tasks, S.events, S.reminders, S.blocks, S.categories, S.recipes, S.favorites, S.ai]);
     S = st;
     if (changed && !UI.sel && !document.activeElement?.matches('input,select,textarea')) render();
     checkNewTasks();

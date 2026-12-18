@@ -1,0 +1,14 @@
+{
+    "name": "familienapp/app",
+    "description": "Familien-App – nur für die KI-Rezepte nötig (Claude API)",
+    "type": "project",
+    "require": {
+        "php": ">=8.1",
+        "anthropic-ai/sdk": "^1.22",
+        "guzzlehttp/guzzle": "^7"
+    },
+    "config": {
+        "optimize-autoloader": true,
+        "sort-packages": true
+    }
+}
