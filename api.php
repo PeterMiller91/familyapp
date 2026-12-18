@@ -81,7 +81,7 @@ function db(): PDO
     static $pdo = null;
     if ($pdo) return $pdo;
     $pdo = new PDO('sqlite:' . dataDir() . '/familie.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-    $pdo->exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;');
+    $pdo->exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;');
     $pdo->exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
     return $pdo;
 }
@@ -93,7 +93,21 @@ function kget(string $k): ?string
     return $v === false ? null : (string)$v;
 }
 function kjson(string $k): ?array { $v = kget($k); return $v === null ? null : json_decode($v, true); }
-function kset(string $k, string $v): void { db()->prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')->execute([$k, $v]); }
+function kset(string $k, string $v): void
+{
+    db()->prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')->execute([$k, $v]);
+    if (!str_starts_with($k, 'config/')) bumpRev();
+}
+/* Jede Änderung an den Daten erhöht einmal pro Anfrage die Versionsnummer.
+   So kann die App beim Abgleich fragen: „Hat sich seit Version X etwas geändert?“ */
+function bumpRev(): void
+{
+    static $done = false;
+    if ($done) return;
+    $done = true;
+    db()->exec("INSERT INTO kv (k, v) VALUES ('config/rev', '1') ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1");
+}
+function currentRev(): string { return kget('config/rev') ?? '0'; }
 function ksetJson(string $k, array $v): void { kset($k, json_encode($v, JSON_UNESCAPED_UNICODE)); }
 function ksetNew(string $k, string $v): bool
 {
@@ -101,12 +115,28 @@ function ksetNew(string $k, string $v): bool
     $st->execute([$k, $v]);
     return $st->rowCount() > 0;
 }
-function kdel(string $k): void { db()->prepare('DELETE FROM kv WHERE k = ?')->execute([$k]); }
+function kdel(string $k): void
+{
+    $st = db()->prepare('DELETE FROM kv WHERE k = ?');
+    $st->execute([$k]);
+    if ($st->rowCount() && !str_starts_with($k, 'config/')) bumpRev();
+}
 function klist(string $table): array
 {
-    $st = db()->prepare("SELECT v FROM kv WHERE k LIKE ? ESCAPE '\\'");
-    $st->execute([$table . '/%']);
+    // Bereichsabfrage „table/“ bis „table0“ nutzt den Primärschlüssel-Index (LIKE tut das nicht)
+    $st = db()->prepare('SELECT v FROM kv WHERE k >= ? AND k < ?');
+    $st->execute([$table . '/', $table . '0']);
     return array_map(fn($v) => json_decode($v, true), $st->fetchAll(PDO::FETCH_COLUMN));
+}
+/* Alle Listen in einem Durchgang lesen */
+function kall(array $tables): array
+{
+    $out = array_fill_keys($tables, []);
+    foreach (db()->query('SELECT k, v FROM kv', PDO::FETCH_NUM) as [$k, $v]) {
+        $t = strstr($k, '/', true);
+        if ($t !== false && isset($out[$t])) $out[$t][] = json_decode($v, true);
+    }
+    return $out;
 }
 
 /* ---------- Benutzer & Anmeldung ---------- */
@@ -127,8 +157,14 @@ function saveRecoveryCode(string $code): void { kset('config/recovery', hashPass
 
 function secret(): string
 {
-    ksetNew('config/secret', bin2hex(random_bytes(32)));
-    return kget('config/secret');
+    static $secret = null;
+    if ($secret !== null) return $secret;
+    $secret = kget('config/secret');
+    if ($secret === null) {
+        ksetNew('config/secret', bin2hex(random_bytes(32)));
+        $secret = kget('config/secret');
+    }
+    return $secret;
 }
 function sign(int $uid, int $exp): string { return hash_hmac('sha256', "$uid.$exp", secret()); }
 function isHttps(): bool
@@ -227,14 +263,8 @@ function newId(): int { return (int)(microtime(true) * 1000) * 1000 + random_int
 
 function state(int $me): array
 {
-    $shopping = klist('shopping');
-    $tasks = klist('tasks');
-    $events = klist('events');
-    $reminders = klist('reminders');
-    $blocks = klist('blocks');
-    $categories = klist('categories');
-    $recipes = klist('recipes');
-    $favorites = klist('favorites');
+    ['shopping' => $shopping, 'tasks' => $tasks, 'events' => $events, 'reminders' => $reminders, 'blocks' => $blocks,
+     'categories' => $categories, 'recipes' => $recipes, 'favorites' => $favorites] = kall(DATA_TABLES);
     if (!$categories && kget('config/cats_seeded') === null) {
         // Beim ersten Mal ein paar Kategorien anlegen; danach entscheidet ihr selbst
         $base = newId();
@@ -255,7 +285,7 @@ function state(int $me): array
     return [
         'me' => $me, 'users' => publicUsers(getUsers()), 'shopping' => $shopping, 'tasks' => $tasks, 'events' => $events,
         'reminders' => $reminders, 'blocks' => $blocks, 'categories' => $categories,
-        'recipes' => $recipes, 'favorites' => $favorites, 'ai' => aiStatus(), 'serverTime' => now(),
+        'recipes' => $recipes, 'favorites' => $favorites, 'ai' => aiStatus(), 'rev' => currentRev(), 'serverTime' => now(),
     ];
 }
 
@@ -559,7 +589,15 @@ function out(array $data, int $status = 200, array $extra = []): never
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
     header('X-Content-Type-Options: nosniff');
-    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    header('Vary: Accept-Encoding');
+    $json = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (strlen($json) > 1024 && function_exists('gzencode') && !ini_get('zlib.output_compression')
+        && str_contains($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '', 'gzip') && !headers_sent()) {
+        header('Content-Encoding: gzip');
+        $json = gzencode($json, 5);
+    }
+    header('Content-Length: ' . strlen($json));
+    echo $json;
     exit;
 }
 
@@ -661,6 +699,7 @@ function route(string $action, array $body, callable $post): array
 
     switch ($action) {
         case 'state':
+            if (isset($_GET['since']) && (string)$_GET['since'] === currentRev()) return ['unchanged' => true, 'rev' => currentRev()];
             return state($me);
 
         case 'logout':

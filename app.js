@@ -54,9 +54,15 @@ async function api(action, body) {
 const STATE_KEY = 'familie:state', OUTBOX_KEY = 'familie:outbox';
 const QUEUEABLE = new Set(['save', 'delete', 'clear_shopping', 'clear_tasks', 'add_shopping', 'favorite']);
 let outbox = JSON.parse(localStorage.getItem(OUTBOX_KEY) || '[]');
+let saveTimer = 0;
 function saveLocalState(st) {
-  try { localStorage.setItem(STATE_KEY, JSON.stringify({ at: Date.now(), st })); } catch (e) { /* Speicher voll */ }
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { localStorage.setItem(STATE_KEY, JSON.stringify({ at: Date.now(), st })); } catch (e) { /* Speicher voll */ }
+  }, 800);
 }
+// Beim Schließen/Wechseln sofort sichern, damit offline nichts fehlt
+addEventListener('pagehide', () => { if (saveTimer && S) { clearTimeout(saveTimer); try { localStorage.setItem(STATE_KEY, JSON.stringify({ at: Date.now(), st: S })); } catch (e) { /* */ } } });
 function saveOutbox() {
   localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
   updateNetbar();
@@ -221,15 +227,36 @@ const del = (table, id) => mutate('delete', { table, id });
 
 /* ---------- Datum ---------- */
 const pad = (n) => String(n).padStart(2, '0');
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0); // für ISO-Datum/Uhrzeit, schneller als localeCompare
 const localYmd = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d)); };
 const ymd = (d) => d.toISOString().slice(0, 10);
-const addDays = (s, n) => { const d = parse(s); d.setUTCDate(d.getUTCDate() + n); return ymd(d); };
-const diffDays = (a, b) => Math.round((parse(b) - parse(a)) / 864e5);
-const weekday = (s) => (parse(s).getUTCDay() + 6) % 7; // 0 = Montag
+/* Schnelle Datumsrechnung über Tageszahlen (Tage seit 1.1.1970), mit Zwischenspeicher */
+const DAYNUM = new Map(), DAYSTR = new Map();
+const toDay = (s) => {
+  let n = DAYNUM.get(s);
+  if (n === undefined) { if (DAYNUM.size > 20000) DAYNUM.clear(); n = Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / 864e5; DAYNUM.set(s, n); }
+  return n;
+};
+const fromDay = (n) => {
+  let s = DAYSTR.get(n);
+  if (s === undefined) { if (DAYSTR.size > 20000) DAYSTR.clear(); s = new Date(n * 864e5).toISOString().slice(0, 10); DAYSTR.set(n, s); }
+  return s;
+};
+const addDays = (s, n) => fromDay(toDay(s) + n);
+const diffDays = (a, b) => toDay(b) - toDay(a);
+const weekday = (s) => (toDay(s) + 3) % 7; // 0 = Montag (1.1.1970 war ein Donnerstag)
 const monday = (s) => addDays(s, -weekday(s));
 const today = () => localYmd();
-const fmt = (s, opts) => parse(s).toLocaleDateString('de-DE', { timeZone: 'UTC', ...opts });
+const FMT_CACHE = new Map();
+const fmt = (s, opts = {}) => {
+  const key = JSON.stringify(opts);
+  let f = FMT_CACHE.get(key);
+  if (!f) { f = new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC', ...opts }); FMT_CACHE.set(key, f); }
+  return f.format(parse(s));
+};
+/* Einträge nach Datum gruppieren, statt für jeden Tag die ganze Liste zu durchsuchen */
+const byDate = (occ) => { const m = new Map(); for (const o of occ) { const a = m.get(o.date); if (a) a.push(o); else m.set(o.date, [o]); } return m; };
 const fmtLong = (s) => fmt(s, { weekday: 'long', day: 'numeric', month: 'long' });
 const fmtShort = (s) => fmt(s, { weekday: 'short', day: 'numeric', month: 'short' });
 const toMin = (t) => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
@@ -253,7 +280,8 @@ function expand(start, repeat, from, to, days = '') {
     const set = new Set(repeat === 'weekdays' ? [1, 2, 3, 4, 5] : String(days || '').split(',').map(Number).filter(Boolean));
     if (!set.size) return expand(start, 'none', from, to);
     if (start > to) return out;
-    for (let d = start > from ? start : from; d <= to; d = addDays(d, 1)) if (set.has(weekday(d) + 1)) out.push(d);
+    const end = toDay(to);
+    for (let n = toDay(start > from ? start : from); n <= end; n++) if (set.has(((n + 3) % 7) + 1)) out.push(fromDay(n));
     return out;
   }
   if (repeat === 'none' || !repeat) { if (start >= from && start <= to) out.push(start); return out; }
@@ -261,7 +289,8 @@ function expand(start, repeat, from, to, days = '') {
   const step = { daily: 1, weekly: 7, biweekly: 14 }[repeat];
   if (step) {
     const k = Math.max(0, Math.ceil(diffDays(start, from) / step));
-    for (let d = addDays(start, k * step); d <= to; d = addDays(d, step)) out.push(d);
+    const end = toDay(to);
+    for (let n = toDay(start) + k * step; n <= end; n += step) out.push(fromDay(n));
     return out;
   }
   const months = repeat === 'yearly' ? 12 : 1;
@@ -339,7 +368,7 @@ function occurrences(from, to) {
       out.push({ date: d, start: r.time, end: '', title: 'Erinnerung: ' + r.title, owner: +r.owner, c: cls(r.owner), table: 'reminders', item: r, rem: true });
     }
   }
-  out.sort((a, b) => a.date.localeCompare(b.date) || (a.start || '').localeCompare(b.start || '') || (b.bday ? 1 : 0) - (a.bday ? 1 : 0));
+  out.sort((a, b) => cmp(a.date, b.date) || cmp((a.start || ''), b.start || '') || (b.bday ? 1 : 0) - (a.bday ? 1 : 0));
   return out;
 }
 const timeLabel = (o) => o.start ? (o.end ? `${o.start} – ${o.end}` : o.start) : 'ganztägig';
@@ -490,6 +519,7 @@ function render() {
   if (!UI.calDate) UI.calDate = today();
   const r = route();
   if (UI.sel && (r !== 'kalender' || UI.calMode !== 'tag')) UI.sel = null;
+  if (render.last !== r) UI.moreDone = 0;
   $$('#tabs a').forEach((a) => { if (a.dataset.tab === r) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   const views = { start: viewStart, einkauf: viewShopping, kalender: viewCalendar, aufgaben: viewTasks, rezepte: viewRecipes, erinnerungen: viewReminders };
   const scroll = window.scrollY;
@@ -951,12 +981,12 @@ function bindAiSettings() {
 /* ---------- Einkauf ---------- */
 function viewShopping() {
   const open = S.shopping.filter((s) => !+s.done);
-  const done = S.shopping.filter((s) => +s.done);
+  const done = S.shopping.filter((s) => +s.done).sort((a, b) => cmp(b.updated_at, a.updated_at));
   const lastCat = localStorage.getItem('lastCat') || 'Sonstiges';
   const groups = CATEGORIES.concat([...new Set(open.map((s) => s.category))].filter((c) => !CATEGORIES.includes(c)))
     .map((c) => [c, open.filter((s) => s.category === c)]).filter(([, items]) => items.length);
   const known = [...new Set(S.shopping.map((s) => s.name))];
-  const last = [...S.shopping].sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
+  const last = S.shopping.reduce((m, x) => (!m || x.updated_at > m.updated_at ? x : m), null);
   return `
   ${header('Einkaufsliste', `${open.length} offen${last ? ` · zuletzt geändert von ${h(uname(last.created_by))}` : ''}`,
     `<button class="icon-btn" data-act="exportShop" style="width:auto;padding:0 14px;gap:6px;font-size:14px;font-weight:600" ${open.length ? '' : 'disabled'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>Exportieren</button>`)}
@@ -978,7 +1008,8 @@ function viewShopping() {
     <div class="list">${items.map(shopRow).join('')}</div>`).join('')}
   ${done.length ? `
     <div class="row-between"><div class="section-title">Erledigt (${done.length})</div><button class="link" data-act="clearShop" style="color:var(--red)">Alle löschen</button></div>
-    <div class="list">${done.map(shopRow).join('')}</div>` : ''}`;
+    <div class="list">${done.slice(0, 30 + (UI.moreDone || 0)).map(shopRow).join('')}</div>
+    ${done.length > 30 + (UI.moreDone || 0) ? `<button class="btn block" style="margin-top:10px" data-act="moreDone">Weitere anzeigen (${done.length - 30 - (UI.moreDone || 0)})</button>` : ''}` : ''}`;
 }
 function shopRow(s) {
   return `<div class="li ${+s.done ? 'done' : ''}">
@@ -1079,9 +1110,9 @@ function viewTasks() {
   const list = taskList();
   const prioRank = { hoch: 0, normal: 1, niedrig: 2 };
   const sortFn = (a, b) => (a.status === 'neu' ? 0 : 1) - (b.status === 'neu' ? 0 : 1)
-    || (a.due_date || '9999').localeCompare(b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority] || b.id - a.id;
+    || cmp((a.due_date || '9999'), b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority] || b.id - a.id;
   const open = list.filter((x) => x.status !== 'erledigt').sort(sortFn);
-  const done = list.filter((x) => x.status === 'erledigt').sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  const done = list.filter((x) => x.status === 'erledigt').sort((a, b) => cmp(b.updated_at, a.updated_at));
   const newCount = S.tasks.filter((x) => x.status === 'neu' && +x.assigned_to === me()).length;
   const seg = (k, l) => `<button data-filter="${k}" aria-pressed="${f === k}">${l}</button>`;
   return `
@@ -1089,8 +1120,9 @@ function viewTasks() {
   <div class="seg" role="group" aria-label="Filter">${seg('mine', 'Für mich')}${seg('given', 'Von mir')}${seg('all', 'Alle')}</div>
   <div class="stack" style="gap:10px">
     ${open.length ? open.map(taskCard).join('') : emptyState('done', 'Alles erledigt!', 'Gönn dir eine Pause.')}
-    ${done.map(taskCard).join('')}
+    ${done.slice(0, 30 + (UI.moreDone || 0)).map(taskCard).join('')}
   </div>
+  ${done.length > 30 + (UI.moreDone || 0) ? `<button class="btn block" style="margin-top:10px" data-act="moreDone">Weitere erledigte anzeigen (${done.length - 30 - (UI.moreDone || 0)})</button>` : ''}
   ${done.length ? `<div style="text-align:center;margin-top:8px"><button class="link" data-act="clearTasks" style="color:var(--red)">Erledigte entfernen (${done.length})</button></div>` : ''}`;
 }
 function taskCard(x) {
@@ -1153,15 +1185,16 @@ function calMonth() {
   const weeks = Math.ceil((diffDays(start, last) + 1) / 7);
   const end = addDays(start, weeks * 7 - 1);
   const occ = occurrences(start, end);
+  const perDay = byDate(occ);
   const t = today();
   const cells = [];
   for (let i = 0; i < weeks * 7; i++) {
     const day = addDays(start, i);
-    const dots = occ.filter((o) => o.date === day).slice(0, 4).map((o) => `<i class="b${o.c}" style="${o.color ? 'background:' + o.color : ''}"></i>`).join('');
+    const dots = (perDay.get(day) || []).slice(0, 4).map((o) => `<i class="b${o.c}" style="${o.color ? 'background:' + o.color : ''}"></i>`).join('');
     const c = ['day', day.slice(0, 7) !== first.slice(0, 7) ? 'out' : '', day === t ? 'today' : '', day === UI.calDate ? 'sel' : ''].join(' ');
     cells.push(`<button class="${c}" data-day="${day}" aria-label="${fmtLong(day)}"><span class="n">${+day.slice(8)}</span><span class="dots">${dots}</span></button>`);
   }
-  const sel = occ.filter((o) => o.date === UI.calDate);
+  const sel = perDay.get(UI.calDate) || [];
   return `<div class="month"><div class="wd">${WD.map((w) => `<span>${w}</span>`).join('')}</div><div class="days">${cells.join('')}</div></div>
   ${legend()}
   <div class="row-between" style="margin-top:16px"><h2 style="font-size:15px">${fmtLong(UI.calDate)}</h2><button class="link" data-calmode="tag">Tag öffnen</button></div>
@@ -1180,10 +1213,17 @@ function calList() {
   const chips = `<div class="lchips" role="group" aria-label="Filter">${LIST_FILTERS.map(([k, l]) =>
     `<button data-listfilter="${k}" aria-pressed="${f === k}">${l}</button>`).join('')}</div>`;
   if (!occ.length) return `${chips}<div class="card">${emptyState('relax', 'Keine Einträge', 'In diesem Zeitraum steht nichts an.')}</div>`;
-  const days = [...new Set(occ.map((o) => o.date))];
+  const perDay = byDate(occ);
+  // Lange Listen stückweise zeigen: erst ~120 Einträge, dann „Mehr anzeigen“
+  const key = `${from}|${f}`;
+  if (UI.listKey !== key) { UI.listKey = key; UI.listLimit = 120; }
+  const days = [];
+  let rows = 0;
+  for (const day of perDay.keys()) { if (rows >= UI.listLimit) break; days.push(day); rows += perDay.get(day).length; }
+  const more = days.length < perDay.size;
   let month = '';
   const parts = days.map((day) => {
-    const items = occ.filter((o) => o.date === day);
+    const items = perDay.get(day) || [];
     const dd = diffDays(t, day);
     const rel = dd === 0 ? 'Heute' : dd === 1 ? 'Morgen' : dd === -1 ? 'Gestern' : dd > 1 && dd < 7 ? `in ${dd} Tagen` : '';
     const mh = day.slice(0, 7) !== month ? `<h3 class="lmonth">${fmt(day, { month: 'long', year: 'numeric' })}</h3>` : '';
@@ -1194,7 +1234,8 @@ function calList() {
     </div>`;
   });
   return `${chips}<div class="clist">${parts.join('')}</div>
-  <button class="btn block" style="margin-top:12px" data-calnav="1">Weitere ${LIST_DAYS} Tage</button>`;
+  ${more ? `<button class="btn block" style="margin-top:12px" data-act="listMore">Mehr anzeigen</button>`
+    : `<button class="btn block" style="margin-top:12px" data-calnav="1">Weitere ${LIST_DAYS} Tage</button>`}`;
 }
 function legend() {
   if (UI.colorMode === 'cat') return `<div class="legend">${(S.categories || []).map((c) => `<span><i style="background:${c.color}"></i>${h(c.name)}</span>`).join('')}<span><i class="bb"></i>Geburtstag</span></div>`;
@@ -1203,10 +1244,11 @@ function legend() {
 function calWeek() {
   const mo = monday(UI.calDate), t = today();
   const occ = occurrences(mo, addDays(mo, 6));
+  const perDay = byDate(occ);
   const rows = [];
   for (let i = 0; i < 7; i++) {
     const day = addDays(mo, i);
-    const items = occ.filter((o) => o.date === day);
+    const items = perDay.get(day) || [];
     rows.push(`<div class="wrow ${day === t ? 'today' : ''}">
       <button class="wdate" data-gotoday="${day}" aria-label="${fmtLong(day)} öffnen"><div class="w">${WD[i]}</div><div class="n">${+day.slice(8)}</div></button>
       <div class="wevents">${items.length ? items.map((o) => `<button class="pill p${o.c} ${o.done ? 'done' : ''}${blkC(o)}" style="${blkS(o)}" data-open="${o.table}:${o.item.id}">${o.start ? o.start + ' ' : ''}${h(o.title)}</button>`).join('') : '<span class="empty" style="padding:0">–</span>'}</div>
@@ -1266,7 +1308,7 @@ function viewReminders() {
   const rem = S.reminders.map((r) => {
     const n = expand(r.date, r.repeat, t, addDays(t, 800)).find((d) => d > t || (d === t && r.time >= nowHM()));
     return { r, n };
-  }).sort((a, b) => (a.n || '9999').localeCompare(b.n || '9999'));
+  }).sort((a, b) => cmp((a.n || '9999'), b.n || '9999'));
   const perm = 'Notification' in window ? Notification.permission : 'unsupported';
   return `${header('Erinnerungen', 'Geburtstage & wiederkehrende Hinweise')}
   ${perm === 'default' ? `<div class="card alert" style="margin-bottom:6px"><div style="font-weight:600">Benachrichtigungen einschalten?</div><div class="muted" style="font-size:13px;margin-top:4px">Dann meldet sich die App bei Erinnerungen und neuen Aufgaben.</div><div class="btns"><button class="btn primary" data-act="notify">Einschalten</button></div></div>` : ''}
@@ -1336,6 +1378,8 @@ function bindView(r) {
     }
     switch (ds.act) {
       case 'install': return doInstall();
+      case 'listMore': UI.listLimit += 150; return render();
+      case 'moreDone': UI.moreDone = (UI.moreDone || 0) + 50; return render();
       case 'installHide': localStorage.setItem('installHide', String(Date.now())); return render();
       case 'appcheck': return openAppCheck();
       case 'selstart': {
@@ -1934,10 +1978,11 @@ async function refresh() {
   if (!S || sheet.open) return;
   if (outbox.length) return flush();
   try {
-    const st = await api('state');
-    const changed = JSON.stringify([st.shopping, st.tasks, st.events, st.reminders, st.blocks, st.categories, st.recipes, st.favorites, st.ai]) !== JSON.stringify([S.shopping, S.tasks, S.events, S.reminders, S.blocks, S.categories, S.recipes, S.favorites, S.ai]);
+    // Der Server antwortet mit „unverändert“, wenn seit dem letzten Stand nichts passiert ist
+    const st = await api('state' + (S.rev ? '&since=' + encodeURIComponent(S.rev) : ''));
+    if (st.unchanged) { setOnline(true); return; }
     S = st;
-    if (changed && !UI.sel && !document.activeElement?.matches('input,select,textarea')) render();
+    if (!UI.sel && !document.activeElement?.matches('input,select,textarea')) render();
     checkNewTasks();
   } catch (e) { if (e.offline) setOnline(false); }
 }

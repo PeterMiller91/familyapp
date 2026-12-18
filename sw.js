@@ -2,9 +2,9 @@
    - App startet auch ohne Internet (App-Hülle liegt im Speicher)
    - Neue Versionen übernehmen sofort; die App lädt dann neu, sobald nichts offen ist
    - Benachrichtigungen öffnen die App */
-const CACHE = 'familienapp-v13';
+const CACHE = 'familienapp-v14';
 const SHELL = [
-  './', 'index.html', 'app.css?v=13', 'app.js?v=13', 'manifest.webmanifest', 'rezepte.json',
+  './', 'index.html', 'app.css?v=14', 'app.js?v=14', 'manifest.webmanifest', 'rezepte.json',
   'app-icons/icon.svg', 'app-icons/icon-180.png', 'app-icons/icon-192.png', 'app-icons/icon-512.png', 'app-icons/icon-maskable-512.png',
 ];
 
