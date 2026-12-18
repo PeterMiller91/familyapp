@@ -96,7 +96,7 @@ function kjson(string $k): ?array { $v = kget($k); return $v === null ? null : j
 function kset(string $k, string $v): void
 {
     db()->prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')->execute([$k, $v]);
-    if (!str_starts_with($k, 'config/')) bumpRev();
+    if (!str_starts_with($k, 'config/') && !str_starts_with($k, 'catalog/')) bumpRev();
 }
 /* Jede Änderung an den Daten erhöht einmal pro Anfrage die Versionsnummer.
    So kann die App beim Abgleich fragen: „Hat sich seit Version X etwas geändert?“ */
@@ -119,7 +119,7 @@ function kdel(string $k): void
 {
     $st = db()->prepare('DELETE FROM kv WHERE k = ?');
     $st->execute([$k]);
-    if ($st->rowCount() && !str_starts_with($k, 'config/')) bumpRev();
+    if ($st->rowCount() && !str_starts_with($k, 'config/') && !str_starts_with($k, 'catalog/')) bumpRev();
 }
 function klist(string $table): array
 {
@@ -132,7 +132,8 @@ function klist(string $table): array
 function kall(array $tables): array
 {
     $out = array_fill_keys($tables, []);
-    foreach (db()->query('SELECT k, v FROM kv', PDO::FETCH_NUM) as [$k, $v]) {
+    // Der Rezeptkatalog (catalog/…) ist groß und wird getrennt abgerufen
+    foreach (db()->query("SELECT k, v FROM kv WHERE k < 'catalog/' OR k >= 'catalog0'", PDO::FETCH_NUM) as [$k, $v]) {
         $t = strstr($k, '/', true);
         if ($t !== false && isset($out[$t])) $out[$t][] = json_decode($v, true);
     }
@@ -581,6 +582,218 @@ function aiRecipes(array $f): array
     return ['recipes' => $out];
 }
 
+/* ---------- Rezeptkatalog: Fotos und Rezepte von TheMealDB, auf Deutsch übersetzt ---------- */
+const MEALDB = 'https://www.themealdb.com/api/json/v1/1';
+const CATALOG_GUESS = ['Vegan' => 'vegan', 'Vegetarian' => 'vegetarisch', 'Seafood' => 'pescetarisch', 'Beef' => 'omnivor', 'Chicken' => 'omnivor', 'Pork' => 'omnivor', 'Lamb' => 'omnivor', 'Goat' => 'omnivor'];
+const CATALOG_CAT = ['Dessert' => 'Dessert', 'Vegetarian' => 'Vegetarisch', 'Beef' => 'Rind', 'Side' => 'Beilage', 'Seafood' => 'Fisch', 'Chicken' => 'Hähnchen', 'Pork' => 'Schwein', 'Miscellaneous' => 'Verschiedenes', 'Lamb' => 'Lamm', 'Breakfast' => 'Frühstück', 'Starter' => 'Vorspeise', 'Pasta' => 'Pasta', 'Vegan' => 'Vegan', 'Goat' => 'Ziege'];
+
+function catalogMeta(): array
+{
+    return kjson('config/catalog_meta') ?? ['count' => 0, 'translated' => 0, 'ver' => 0, 'batch' => null, 'synced_at' => null];
+}
+/* Kurzliste aller Katalog-Rezepte zum Scrollen (wird bei Änderungen neu gebaut und zwischengespeichert) */
+function catalogRebuild(): void
+{
+    $items = [];
+    $translated = 0;
+    $st = db()->prepare('SELECT v FROM kv WHERE k >= ? AND k < ?');
+    $st->execute(['catalog/', 'catalog0']);
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $v) {
+        $row = json_decode($v, true);
+        $r = catalogRecipe($row);
+        if (!empty($row['de'])) $translated++;
+        $items[] = [
+            'id' => $r['id'], 'name' => $r['name'], 'diet' => $r['diet'], 'kcal' => $r['kcal'], 'time' => $r['time'], 'meals' => $r['meals'],
+            'kid' => $r['kid'], 'n' => count($r['ing']), 'img' => $r['img'], 'cat' => $r['cat'], 't' => empty($row['de']) ? 0 : 1,
+        ];
+    }
+    usort($items, fn($a, $b) => strcmp(mb_strtolower($a['name']), mb_strtolower($b['name'])));
+    $meta = catalogMeta();
+    $meta['count'] = count($items);
+    $meta['translated'] = $translated;
+    $meta['ver'] = (int)$meta['ver'] + 1;
+    ksetJson('config/catalog_meta', $meta);
+    kset('config/catalog_list', json_encode($items, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+}
+function catalogList(string $v): array
+{
+    $meta = catalogMeta();
+    $pub = ['count' => $meta['count'], 'translated' => $meta['translated'], 'ver' => $meta['ver'],
+        'batch' => $meta['batch'] ? ['status' => $meta['batch']['status'], 'done' => $meta['batch']['done'] ?? 0, 'total' => $meta['batch']['total'] ?? 0] : null];
+    if ($v !== '' && $v === (string)$meta['ver']) return ['unchanged' => true, 'meta' => $pub];
+    return ['meta' => $pub, 'items' => json_decode(kget('config/catalog_list') ?? '[]', true)];
+}
+/* Ein Katalog-Rezept in der Form, die die App kennt (deutsch, sobald übersetzt) */
+function catalogRecipe(array $row): array
+{
+    $en = $row['en'];
+    $base = ['id' => 'c' . $row['id'], 'img' => $en['thumb'], 'cat' => CATALOG_CAT[$en['category']] ?? $en['category'], 'source' => 'catalog', 'area' => $en['area'] ?? ''];
+    if (!empty($row['de'])) return $base + $row['de'] + ['translated' => 1];
+    return $base + [
+        'name' => $en['name'], 'diet' => CATALOG_GUESS[$en['category']] ?? '', 'meals' => $en['category'] === 'Breakfast' ? ['fruehstueck'] : [],
+        'time' => 0, 'kcal' => 0, 'kid' => 0,
+        'ing' => array_map(fn($i) => ['n' => $i[0], 'q' => 0, 'u' => $i[1], 'c' => 'Sonstiges'], $en['ing']),
+        'steps' => array_values(array_filter(array_map('trim', preg_split('/\r?\n+/', $en['instr'])))),
+        'translated' => 0,
+    ];
+}
+/* Alle Rezepte von TheMealDB holen (A–Z). Vorhandene Übersetzungen bleiben erhalten. */
+function catalogSync(): array
+{
+    @set_time_limit(180);
+    $meals = [];
+    foreach (range('a', 'z') as $l) {
+        [$status, $json] = http('GET', MEALDB . "/search.php?f=$l");
+        if ($status !== 200) fail('TheMealDB ist gerade nicht erreichbar. Bitte später nochmal versuchen.', 502);
+        foreach (($json['meals'] ?? null) ?: [] as $m) $meals[] = $m;
+    }
+    if (!$meals) fail('TheMealDB hat keine Rezepte geliefert.', 502);
+    foreach ($meals as $m) {
+        $id = preg_replace('/[^0-9]/', '', (string)$m['idMeal']);
+        if ($id === '') continue;
+        $ing = [];
+        for ($i = 1; $i <= 20; $i++) {
+            $n = trim((string)($m["strIngredient$i"] ?? ''));
+            if ($n !== '') $ing[] = [$n, trim((string)($m["strMeasure$i"] ?? ''))];
+        }
+        $old = kjson("catalog/$id");
+        kset("catalog/$id", json_encode([
+            'id' => $id,
+            'en' => ['name' => trim($m['strMeal']), 'category' => $m['strCategory'] ?? '', 'area' => $m['strArea'] ?? '', 'thumb' => $m['strMealThumb'] ?? '', 'ing' => $ing, 'instr' => (string)($m['strInstructions'] ?? '')],
+            'de' => $old['de'] ?? null,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+    }
+    $meta = catalogMeta();
+    $meta['synced_at'] = now();
+    ksetJson('config/catalog_meta', $meta);
+    catalogRebuild();
+    return catalogList('');
+}
+function aiClient(): \Anthropic\Client
+{
+    if (!is_file(__DIR__ . '/vendor/autoload.php')) fail('Für die Übersetzung fehlt auf dem Server noch einmalig „composer install“ (siehe Anleitung).', 503);
+    $key = aiKey();
+    if ($key === '') fail('Für die Übersetzung bitte zuerst in den Einstellungen einen Anthropic-Schlüssel eintragen.', 400);
+    require_once __DIR__ . '/vendor/autoload.php';
+    return new \Anthropic\Client(apiKey: $key, requestOptions: ['transporter' => new \GuzzleHttp\Client(['timeout' => 120.0]), 'maxRetries' => 2]);
+}
+const CATALOG_SYSTEM = "Du übersetzt Rezepte für eine Familie in Deutschland ins Deutsche und bereitest sie für eine Koch-App auf.\n"
+    . "Übersetze den Namen natürlich (deutsche Gerichtsnamen, wo es sie gibt). Rechne amerikanische Maße (cups, oz, lb, tbsp) in g, ml, EL, TL um.\n"
+    . "Gib alle Mengen PRO PERSON an (q): schätze, für wie viele Personen das Original ist, und teile. Einheiten nur: g, ml, Stk., EL, TL, Zehe, Prise, Bund, Scheibe, Dose, Rolle.\n"
+    . "Ordne jede Zutat einer Supermarkt-Kategorie zu. Grundzutaten wie Salz, Pfeffer, Öl, Zucker, Gewürze, Brühe markierst du mit pantry=true.\n"
+    . "diet: vegan (keine tierischen Produkte), vegetarisch (kein Fleisch/Fisch), pescetarisch (mit Fisch/Meeresfrüchten, ohne Fleisch), sonst omnivor.\n"
+    . "kcal ist eine ehrliche Schätzung pro Portion, time die gesamte Zubereitungszeit in Minuten.\n"
+    . "Fasse die Zubereitung in 3 bis 8 kurzen, klaren Schritten auf Deutsch zusammen.";
+function catalogSchema(): array
+{
+    return [
+        'type' => 'object',
+        'properties' => [
+            'name' => ['type' => 'string'],
+            'diet' => ['type' => 'string', 'enum' => TABLES['recipes']['diet']],
+            'meals' => ['type' => 'array', 'items' => ['type' => 'string', 'enum' => MEALS]],
+            'time_minutes' => ['type' => 'integer'],
+            'kcal_per_portion' => ['type' => 'integer'],
+            'kid_friendly' => ['type' => 'boolean'],
+            'ingredients' => ['type' => 'array', 'items' => [
+                'type' => 'object',
+                'properties' => ['name' => ['type' => 'string'], 'q' => ['type' => 'number'], 'unit' => ['type' => 'string'], 'category' => ['type' => 'string', 'enum' => SHOP_CATS], 'pantry' => ['type' => 'boolean']],
+                'required' => ['name', 'q', 'unit', 'category', 'pantry'], 'additionalProperties' => false,
+            ]],
+            'steps' => ['type' => 'array', 'items' => ['type' => 'string']],
+        ],
+        'required' => ['name', 'diet', 'meals', 'time_minutes', 'kcal_per_portion', 'kid_friendly', 'ingredients', 'steps'],
+        'additionalProperties' => false,
+    ];
+}
+/* Übersetzung aller noch englischen Rezepte als Batch anstoßen (halber Preis, läuft im Hintergrund) */
+function catalogTranslate(): array
+{
+    $meta = catalogMeta();
+    if (!empty($meta['batch']) && $meta['batch']['status'] !== 'ended') fail('Die Übersetzung läuft bereits.', 409);
+    $st = db()->prepare('SELECT v FROM kv WHERE k >= ? AND k < ?');
+    $st->execute(['catalog/', 'catalog0']);
+    $requests = [];
+    foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $v) {
+        $row = json_decode($v, true);
+        if (!empty($row['de'])) continue;
+        $en = $row['en'];
+        $requests[] = ['customID' => 'meal-' . $row['id'], 'params' => [
+            'model' => AI_MODEL,
+            'maxTokens' => 8000,
+            'system' => [['type' => 'text', 'text' => CATALOG_SYSTEM, 'cacheControl' => ['type' => 'ephemeral']]],
+            'messages' => [['role' => 'user', 'content' => json_encode(['name' => $en['name'], 'category' => $en['category'], 'cuisine' => $en['area'], 'ingredients' => $en['ing'], 'instructions' => $en['instr']], JSON_UNESCAPED_UNICODE)]],
+            'outputConfig' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => catalogSchema()]],
+            'fallbacks' => 'default',
+        ]];
+    }
+    if (!$requests) fail('Alle Rezepte sind schon übersetzt.', 409);
+    try {
+        $batch = aiClient()->beta->messages->batches->create(requests: $requests, betas: ['server-side-fallback-2026-07-01']);
+    } catch (\Anthropic\Core\Exceptions\AuthenticationException $e) {
+        fail('Der KI-Schlüssel wird nicht akzeptiert. Bitte in den Einstellungen prüfen.', 502);
+    } catch (\Anthropic\Core\Exceptions\APIStatusException $e) {
+        error_log('Familien-App Katalog: ' . $e->getMessage());
+        fail('Die KI hat die Übersetzung abgelehnt: ' . mb_substr($e->getMessage(), 0, 200), 502);
+    } catch (\Anthropic\Core\Exceptions\APIConnectionException $e) {
+        fail('Die KI ist nicht erreichbar.', 504);
+    }
+    $meta['batch'] = ['id' => $batch->id, 'status' => $batch->processingStatus, 'total' => count($requests), 'done' => 0, 'created' => now(), 'checked' => time()];
+    ksetJson('config/catalog_meta', $meta);
+    return catalogList('');
+}
+/* Stand der Übersetzung abfragen; ist sie fertig, die Ergebnisse speichern */
+function catalogPoll(): array
+{
+    $meta = catalogMeta();
+    $b = $meta['batch'] ?? null;
+    if (!$b || $b['status'] === 'ended') return catalogList('');
+    if (time() - (int)($b['checked'] ?? 0) < 30) return catalogList((string)$meta['ver']); // nicht öfter als alle 30 s nachfragen
+    @set_time_limit(300);
+    $client = aiClient();
+    try {
+        $batch = $client->beta->messages->batches->retrieve($b['id'], betas: ['server-side-fallback-2026-07-01']);
+    } catch (\Anthropic\Core\Exceptions\APIException $e) {
+        $b['checked'] = time(); $meta['batch'] = $b; ksetJson('config/catalog_meta', $meta);
+        return catalogList((string)$meta['ver']);
+    }
+    $c = $batch->requestCounts;
+    $b['done'] = $c->succeeded + $c->errored + $c->canceled + $c->expired;
+    $b['checked'] = time();
+    $b['status'] = $batch->processingStatus;
+    if ($batch->processingStatus === 'ended') {
+        $ok = 0; $bad = 0;
+        foreach ($client->beta->messages->batches->resultsStream($b['id'], betas: ['server-side-fallback-2026-07-01']) as $entry) {
+            $id = preg_replace('/[^0-9]/', '', $entry->customID);
+            $row = kjson("catalog/$id");
+            if (!$row || $entry->result->type !== 'succeeded' || $entry->result->message->stopReason !== 'end_turn') { $bad++; continue; }
+            $text = '';
+            foreach ($entry->result->message->content as $block) if ($block->type === 'text') { $text = $block->text; break; }
+            $r = json_decode($text, true);
+            if (!is_array($r)) { $bad++; continue; }
+            $c2 = clean('recipes', [
+                'name' => $r['name'] ?? '', 'diet' => $r['diet'] ?? 'omnivor', 'meals' => $r['meals'] ?? [], 'time' => $r['time_minutes'] ?? 0,
+                'kcal' => $r['kcal_per_portion'] ?? 0, 'kid' => $r['kid_friendly'] ?? false,
+                'ing' => array_map(fn($x) => ['n' => $x['name'] ?? '', 'q' => $x['q'] ?? 0, 'u' => $x['unit'] ?? '', 'c' => $x['category'] ?? '', 'p' => $x['pantry'] ?? false], (array)($r['ingredients'] ?? [])),
+                'steps' => (array)($r['steps'] ?? []), 'source' => 'ai',
+            ], []);
+            if (($c2['name'] ?? '') === '' || !$c2['ing']) { $bad++; continue; }
+            unset($c2['source']);
+            $row['de'] = $c2;
+            kset("catalog/$id", json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            $ok++;
+        }
+        $b['ok'] = $ok; $b['failed'] = $bad;
+        $meta['batch'] = $b;
+        ksetJson('config/catalog_meta', $meta);
+        catalogRebuild();
+        return catalogList('');
+    }
+    $meta['batch'] = $b;
+    ksetJson('config/catalog_meta', $meta);
+    return catalogList((string)$meta['ver']);
+}
+
 /* ---------- Anfragen ---------- */
 function out(array $data, int $status = 200, array $extra = []): never
 {
@@ -777,7 +990,7 @@ function route(string $action, array $body, callable $post): array
             $post();
             $ref = preg_replace('/[^a-z0-9]/i', '', (string)($body['ref'] ?? ''));
             if ($ref === '') fail('Unbekanntes Rezept');
-            $hit = current(array_filter(klist('favorites'), fn($f) => $f['ref'] === $ref));
+            $hit = current(array_filter(klist('favorites'), fn($f) => $f['ref'] === $ref && (int)$f['created_by'] === $me));
             if (!empty($body['on']) && !$hit) {
                 $nid = newId();
                 ksetJson("favorites/$nid", ['ref' => $ref, 'id' => $nid, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]);
@@ -785,6 +998,28 @@ function route(string $action, array $body, callable $post): array
             if (empty($body['on']) && $hit) kdel('favorites/' . $hit['id']);
             return state($me);
         }
+
+        case 'catalog':
+            return catalogList((string)($_GET['v'] ?? ''));
+
+        case 'catalog_item': {
+            $id = preg_replace('/[^0-9]/', '', (string)($_GET['id'] ?? ''));
+            $row = $id !== '' ? kjson("catalog/$id") : null;
+            if (!$row) fail('Rezept nicht gefunden', 404);
+            return ['recipe' => catalogRecipe($row)];
+        }
+
+        case 'catalog_sync':
+            $post();
+            return catalogSync();
+
+        case 'catalog_translate':
+            $post();
+            return catalogTranslate();
+
+        case 'catalog_poll':
+            $post();
+            return catalogPoll();
 
         case 'ai_key': {
             // KI-Schlüssel speichern oder löschen. Er wird nie wieder an die App geschickt.

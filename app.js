@@ -134,8 +134,8 @@ function applyLocal(action, body) {
     return false;
   }
   if (action === 'favorite') {
-    S.favorites = (S.favorites || []).filter((f) => f.ref !== body.ref);
-    if (body.on) S.favorites.push({ ref: body.ref, id: -(Date.now() * 10) });
+    S.favorites = (S.favorites || []).filter((f) => !(f.ref === body.ref && +f.created_by === me()));
+    if (body.on) S.favorites.push({ ref: body.ref, id: -(Date.now() * 10), created_by: me() });
     return false;
   }
   if (action === 'clear_shopping') {
@@ -646,7 +646,12 @@ const MEAL_NAMES = { fruehstueck: 'Frühstück', mittag: 'Mittagessen', abend: '
 const dietName = (d) => DIETS.find((x) => x[0] === d)?.[1] || d;
 const dietColor = (d) => DIETS.find((x) => x[0] === d)?.[2] || '#78716C';
 UI.rz = { diet: 'vegetarisch', persons: 2, count: 5, per: 'portion', kcal: 600, meals: ['abend'], time: 30, kid: false, ...JSON.parse(localStorage.getItem('rz') || '{}') };
-UI.rzView = 'filter';
+UI.rzView = 'browse';
+UI.rzQuery = '';
+UI.rzChip = 'alle';
+UI.rzLimit = 30;
+UI.favFilter = 'alle';
+UI.catItems = {};
 UI.rzResults = [];
 UI.rzSeen = new Set();
 UI.rzAi = {};
@@ -660,9 +665,41 @@ function loadBuiltin() {
     .catch(() => { BUILTIN = []; toast('Die Rezeptsammlung konnte nicht geladen werden.'); }).finally(() => { loadBuiltin.busy = false; });
 }
 const ownRecipes = () => (S.recipes || []).map((r) => ({ ...r, id: 'r' + r.id, dbId: r.id, own: true, kid: !!+r.kid }));
-const allRecipes = () => [...(BUILTIN || []), ...ownRecipes()];
+/* Rezeptkatalog (TheMealDB, übersetzt): Kurzliste zum Scrollen, volles Rezept beim Öffnen */
+let CATALOG = (() => { try { return JSON.parse(localStorage.getItem('rzCatalog') || 'null'); } catch (e) { return null; } })();
+const catalogItems = () => CATALOG?.items || [];
+function applyCatalog(r) {
+  if (r.items) CATALOG = { meta: r.meta, items: r.items };
+  else if (CATALOG) CATALOG.meta = r.meta;
+  else CATALOG = { meta: r.meta, items: [] };
+  try { localStorage.setItem('rzCatalog', JSON.stringify(CATALOG)); } catch (e) { /* Speicher voll */ }
+  UI.rzQuick = null;
+  scheduleCatalogPoll();
+  if (route() === 'rezepte' && !document.activeElement?.matches('input,textarea') && !sheet.open) render();
+}
+async function loadCatalog() {
+  if (loadCatalog.busy || loadCatalog.done) return;
+  loadCatalog.busy = true;
+  try { applyCatalog(await api('catalog' + (CATALOG ? '&v=' + CATALOG.meta.ver : ''))); loadCatalog.done = true; }
+  catch (e) { /* offline: gespeicherte Liste reicht */ }
+  finally { loadCatalog.busy = false; }
+}
+const catalogBusy = () => CATALOG?.meta?.batch && CATALOG.meta.batch.status !== 'ended';
+function scheduleCatalogPoll() {
+  clearTimeout(scheduleCatalogPoll.t);
+  if (!catalogBusy()) return;
+  scheduleCatalogPoll.t = setTimeout(async () => {
+    try { applyCatalog(await api('catalog_poll', {})); } catch (e) { scheduleCatalogPoll(); }
+  }, 60000);
+}
+const allRecipes = () => [...catalogItems(), ...(BUILTIN || []), ...ownRecipes()];
 const favSet = () => new Set((S.favorites || []).map((f) => f.ref));
-const findRecipe = (id) => UI.rzAi[id] || allRecipes().find((r) => r.id === id);
+const likesOf = (ref) => [...new Set((S.favorites || []).filter((f) => f.ref === ref).map((f) => +f.created_by))];
+const iLike = (ref) => likesOf(ref).includes(me());
+const isMatch = (ref) => likesOf(ref).length >= 2;
+const likers = (ref) => { const l = likesOf(ref); return l.length ? `<span class="rz-likers" title="Gemocht von ${h(l.map(uname).join(' & '))}">${l.map((id) => avatar(id)).join('')}</span>` : ''; };
+const findRecipe = (id) => UI.rzAi[id] || UI.catItems[id] || allRecipes().find((r) => r.id === id);
+const photo = (r, size = '/small') => (r.img ? `<img src="${h(r.img)}${size}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : `<b aria-hidden="true">${h(r.name.charAt(0))}</b>`);
 function recipeFits(r, f) {
   if (!DIET_OK[f.diet].includes(r.diet)) return false;
   if (f.kcal && +r.kcal && (f.per === 'portion' ? +r.kcal > f.kcal : +r.kcal * f.persons > f.kcal)) return false;
@@ -676,7 +713,7 @@ function kcalHint(k) {
   return f.per === 'portion' ? `= ca. ${k * f.persons} kcal für das ganze Gericht (${f.persons} Pers.)` : `= ca. ${Math.round(k / f.persons)} kcal pro Portion`;
 }
 function pickRecipes() {
-  const pool = allRecipes().filter((r) => recipeFits(r, UI.rz));
+  const pool = allRecipes().filter((r) => r.t !== 0 && recipeFits(r, UI.rz));
   const shuffle = (a) => a.map((x) => [Math.random(), x]).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
   let fresh = shuffle(pool.filter((r) => !UI.rzSeen.has(r.id)));
   if (fresh.length < UI.rz.count) { UI.rzSeen.clear(); fresh = [...fresh, ...shuffle(pool.filter((r) => !fresh.includes(r)))]; }
@@ -698,14 +735,14 @@ function fmtAmount(q, u, persons) {
   const plural = { Zehe: 'Zehen', Scheibe: 'Scheiben', Dose: 'Dosen', Prise: 'Prisen', Rolle: 'Rollen' };
   return `${fmtNum(n)} ${n > 1 && plural[u] ? plural[u] : u}`.trim();
 }
-const thumb = (r) => `<span class="rz-thumb" style="--bc:${dietColor(r.diet)}" aria-hidden="true">${h(r.name.charAt(0))}</span>`;
-function recipeCard(r, favs) {
-  const fav = favs.has(r.id);
+const thumb = (r) => `<span class="rz-thumb ${r.img ? 'has-img' : ''}" style="--bc:${dietColor(r.diet)}" aria-hidden="true">${photo(r)}</span>`;
+function recipeCard(r) {
+  const fav = iLike(r.id);
   return `<div class="rz-card">${thumb(r)}
     <button class="rz-body" data-rz="open" data-v="${h(r.id)}">
       <b>${h(r.name)}</b>
-      <span class="meta">${+r.kcal ? `${r.kcal} kcal/Portion · ` : ''}${r.time} Min.</span>
-      <span class="rz-tags"><span class="rz-diet" style="--bc:${dietColor(r.diet)}">${dietName(r.diet)}</span>${r.source === 'ai' ? '<span class="rz-ai">KI</span>' : ''}${r.own && r.source !== 'ai' ? '<span class="rz-ai">Eigenes</span>' : ''}<span class="muted">${r.ing.length} Zutaten</span></span>
+      <span class="meta">${+r.kcal ? `${r.kcal} kcal/Portion · ` : ''}${+r.time ? `${r.time} Min.` : (r.cat || '')}</span>
+      <span class="rz-tags"><span class="rz-diet" style="--bc:${dietColor(r.diet)}">${dietName(r.diet)}</span>${r.source === 'ai' ? '<span class="rz-ai">KI</span>' : ''}${r.own && r.source !== 'ai' ? '<span class="rz-ai">Eigenes</span>' : ''}<span class="muted">${r.ing ? r.ing.length : r.n} Zutaten</span>${likers(r.id)}</span>
     </button>
     ${UI.rzAi[r.id] ? '' : `<button class="rz-fav ${fav ? 'on' : ''}" data-rz="fav" data-v="${h(r.id)}" aria-pressed="${fav}" aria-label="${h(r.name)} ${fav ? 'nicht mehr merken' : 'merken'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg></button>`}
   </div>`;
@@ -718,7 +755,94 @@ function viewRecipes() {
   if (v === 'detail' && UI.rzCur) return recipeDetail();
   if (v === 'results') return recipeResults();
   if (v === 'favs') return recipeFavs();
-  return recipeFilter();
+  if (v === 'swipe') return recipeSwipe();
+  if (v === 'filter') return recipeFilter();
+  return recipeBrowse();
+}
+/* Kopf mit „Gemeinsam wählen“ und den drei Bereichen */
+function rzHead(active) {
+  const tab = (k, l) => `<button data-rz="tab" data-v="${k}" aria-pressed="${active === k}">${l}</button>`;
+  const matches = (S.favorites || []).length ? [...favSet()].filter(isMatch).length : 0;
+  return `${header('Rezepte', '', `<button class="btn primary sm rz-swipebtn" data-rz="swipe">${HEART_SVG}Gemeinsam wählen</button>`)}
+  <div class="seg rz-tabs" role="group" aria-label="Bereich">${tab('browse', 'Entdecken')}${tab('filter', 'Vorschläge')}${tab('favs', `Favoriten${matches ? ` · ${matches} ♥♥` : ''}`)}</div>`;
+}
+const HEART_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg>';
+const BROWSE_CHIPS = [['alle', 'Alle'], ['vegan', 'Vegan'], ['veggie', 'Veggie'], ['fisch', 'Fisch'], ['fleisch', 'Fleisch'], ['dessert', 'Dessert'], ['schnell', 'Schnell']];
+function browseFits(r) {
+  const c = UI.rzChip, q = UI.rzQuery.trim().toLowerCase();
+  if (q && !r.name.toLowerCase().includes(q)) return false;
+  return c === 'alle' || (c === 'vegan' && r.diet === 'vegan') || (c === 'veggie' && (r.diet === 'vegan' || r.diet === 'vegetarisch'))
+    || (c === 'fisch' && r.diet === 'pescetarisch') || (c === 'fleisch' && r.diet === 'omnivor') || (c === 'dessert' && r.cat === 'Dessert')
+    || (c === 'schnell' && +r.time > 0 && +r.time <= 20);
+}
+function tile(r) {
+  return `<button class="rz-tile" data-rz="open" data-v="${h(r.id)}">
+    <span class="rz-tile-img" style="--bc:${dietColor(r.diet)}">${photo(r)}${likers(r.id)}${isMatch(r.id) ? '<span class="rz-match">Match</span>' : ''}</span>
+    <span class="rz-tile-body"><b>${h(r.name)}</b><span>${[+r.kcal ? `${r.kcal} kcal` : '', +r.time ? `${r.time} Min.` : '', r.diet ? dietName(r.diet) : r.cat].filter(Boolean).join(' · ')}</span></span>
+  </button>`;
+}
+function browseGrid() {
+  const list = allRecipes().filter(browseFits);
+  const shown = list.slice(0, UI.rzLimit);
+  return `<div class="row-between rz-section"><b>${UI.rzQuery || UI.rzChip !== 'alle' ? 'Gefunden' : 'Alle Rezepte'}</b><span class="hint">${list.length.toLocaleString('de-DE')} Rezepte</span></div>
+    <div class="rz-grid">${shown.map(tile).join('')}</div>
+    ${!list.length ? emptyState('basket', 'Nichts gefunden', 'Probier einen anderen Suchbegriff.') : ''}
+    ${list.length > shown.length ? '<div id="rzMore" class="rz-more"><span class="spinner" aria-hidden="true"></span></div>' : ''}`;
+}
+function recipeBrowse() {
+  loadCatalog();
+  const meta = CATALOG?.meta;
+  if (!UI.rzQuick) {
+    const quick = allRecipes().filter((r) => r.img && r.t !== 0 && +r.time > 0 && +r.time <= 20);
+    UI.rzQuick = quick.map((r) => [Math.random(), r.id]).sort((a, b) => a[0] - b[0]).slice(0, 12).map((x) => x[1]);
+  }
+  const quick = UI.rzQuick.map(findRecipe).filter(Boolean).filter(browseFits);
+  const untranslated = meta ? meta.count - meta.translated : 0;
+  let info = '';
+  if (meta && !meta.count) info = `<div class="card rz-info"><b>Rezeptkatalog mit Fotos laden</b><div class="muted">Rund 800 Rezepte mit Fotos von TheMealDB. Das Laden dauert etwa 20 Sekunden.</div><div class="btns"><button class="btn primary" data-rz="catSync">Katalog laden</button></div></div>`;
+  else if (catalogBusy()) info = `<div class="card rz-info"><span class="spinner" aria-hidden="true"></span><div><b>Übersetzung läuft: ${meta.batch.done} von ${meta.batch.total}</b><div class="muted">Dauert meist unter einer Stunde. Du kannst die App solange schließen.</div></div></div>`;
+  else if (untranslated > 0 && aiReady()) info = `<div class="card rz-info"><b>${untranslated} Rezepte sind noch auf Englisch</b><div class="muted">Einmalig ins Deutsche übersetzen, mit Kalorien und Mengen pro Person.</div><div class="btns"><button class="btn primary" data-rz="catTranslate">Übersetzen</button></div></div>`;
+  else if (untranslated > 0) info = `<div class="card rz-info"><b>${untranslated} Rezepte sind noch auf Englisch</b><div class="muted">Zum Übersetzen in den Einstellungen den KI-Schlüssel eintragen.</div><div class="btns"><button class="btn" data-act="settings">Einstellungen</button></div></div>`;
+  return `${rzHead('browse')}
+  <label class="rz-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+    <input id="rzSearch" type="search" value="${h(UI.rzQuery)}" placeholder="Suchen: Lasagne, Linsen, Lachs …" aria-label="Rezepte suchen" autocomplete="off"></label>
+  <div class="rz-chiprow" role="group" aria-label="Filter">${BROWSE_CHIPS.map(([k, l]) => `<button class="rz-chip ${UI.rzChip === k ? 'on' : ''}" data-rz="chip" data-v="${k}" aria-pressed="${UI.rzChip === k}">${l}</button>`).join('')}</div>
+  ${info}
+  ${quick.length && !UI.rzQuery && UI.rzChip !== 'schnell' ? `<div class="row-between rz-section"><b>Schnell &amp; einfach</b><span class="hint">bis 20 Min.</span></div>
+    <div class="rz-row">${quick.map(tile).join('')}</div>` : ''}
+  <div id="rzGrid">${browseGrid()}</div>
+  ${catalogItems().length ? '<p class="hint rz-credit">Fotos und Rezepte im Katalog: <a href="https://www.themealdb.com" target="_blank" rel="noopener">TheMealDB</a></p>' : ''}`;
+}
+/* Gemeinsam wählen: Karte für Karte, Herz oder weiter */
+function swipeQueue() {
+  const nope = new Set(JSON.parse(localStorage.getItem('rzNope') || '[]'));
+  const pool = allRecipes().filter((r) => r.t !== 0 && !iLike(r.id) && !nope.has(r.id));
+  const partnerLikes = pool.filter((r) => likesOf(r.id).length);
+  const rest = pool.filter((r) => !likesOf(r.id).length).map((r) => [Math.random() - (r.img ? 1 : 0), r]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+  return [...partnerLikes, ...rest].map((r) => r.id);
+}
+function recipeSwipe() {
+  if (!UI.swipe || !UI.swipe.length) UI.swipe = swipeQueue();
+  const r = findRecipe(UI.swipe[0]);
+  const matches = [...favSet()].filter(isMatch).length;
+  const partner = r ? likesOf(r.id).filter((id) => id !== me()) : [];
+  return `<div class="rz-top"><button class="link rz-back" data-rz="tab" data-v="browse"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Katalog</button><h2>Gemeinsam wählen</h2>
+    <button class="rz-matchbtn" data-rz="matches">${matches} ${matches === 1 ? 'Match' : 'Matches'}</button></div>
+  <p class="hint" style="margin:0 2px 12px">Jeder von euch wählt für sich. Was ihr <b>beide</b> mögt, wird ein Match.</p>
+  ${UI.rzMatch ? `<div class="rz-matchbar">${HEART_SVG}<span><b>Match!</b> Ihr wollt beide „${h(UI.rzMatch)}“ kochen.</span><button class="link" data-rz="matches">Ansehen</button></div>` : ''}
+  ${r ? `<div class="rz-swipe" style="--bc:${dietColor(r.diet)}">
+      <button class="rz-swipe-img" data-rz="open" data-v="${h(r.id)}" aria-label="${h(r.name)} ansehen">${photo(r, '')}</button>
+      <div class="rz-swipe-body">
+        <div class="rz-tags">${r.diet ? `<span class="rz-diet" style="--bc:${dietColor(r.diet)}">${dietName(r.diet)}</span>` : ''}${partner.length ? `<span class="rz-like-badge">${h(uname(partner[0]))} mag das</span>` : ''}</div>
+        <b>${h(r.name)}</b>
+        <span class="meta">${[+r.kcal ? `${r.kcal} kcal/Portion` : '', +r.time ? `${r.time} Min.` : '', `${r.ing ? r.ing.length : r.n} Zutaten`].filter(Boolean).join(' · ')}</span>
+      </div>
+    </div>
+    <div class="rz-swipe-btns">
+      <button class="rz-nope" data-rz="nope" aria-label="Nicht mein Fall"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <button class="rz-info-btn" data-rz="open" data-v="${h(r.id)}" aria-label="Rezept ansehen"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg></button>
+      <button class="rz-like" data-rz="like" aria-label="Mag ich">${HEART_SVG}</button>
+    </div>` : emptyState('done', 'Alles durchgeschaut!', 'Neue Rezepte kommen dazu, sobald der Katalog wächst.')}`;
 }
 function recipeFilter() {
   const f = UI.rz;
@@ -726,7 +850,7 @@ function recipeFilter() {
   const kMin = f.per === 'portion' ? 300 : 600, kMax = f.per === 'portion' ? 1200 : 4000;
   const k = Math.min(kMax, Math.max(kMin, f.kcal));
   const n = allRecipes().filter((r) => recipeFits(r, f)).length;
-  return `${header('Rezepte', 'Was kochen wir?', `<button class="btn sm rz-favbtn" data-rz="favs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg>Favoriten</button>`)}
+  return `${rzHead('filter')}
   <div class="card stack rz-filter">
     <div class="field"><span>Ernährung</span><div class="rz-grid2">${DIETS.map(([d, l, c]) => chip(f.diet === d, 'diet', d, l, `<i style="background:${c}"></i>`)).join('')}</div></div>
     <div class="rz-grid2">
@@ -747,7 +871,7 @@ function recipeFilter() {
     : `<p class="hint" style="text-align:center">KI-Vorschläge: <button class="link" data-act="settings">in den Einstellungen einrichten</button></p>`}`;
 }
 function recipeResults() {
-  const f = UI.rz, favs = favSet();
+  const f = UI.rz;
   const chips = [dietName(f.diet), `${f.persons} ${f.persons === 1 ? 'Person' : 'Personen'}`, `≤ ${f.kcal} kcal/${f.per === 'portion' ? 'Portion' : 'Gericht'}`,
     f.meals.map((m) => MEAL_NAMES[m]).join(', '), f.time ? `≤ ${f.time} Min.` : '', f.kid ? 'Kinderfreundlich' : ''].filter(Boolean);
   const list = UI.rzResults;
@@ -757,30 +881,53 @@ function recipeResults() {
     <button class="btn sm" data-rz="${UI.rzFromAi ? 'ai' : 'go'}" ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Neue</button></div>
   <div class="rz-chips">${chips.map((c) => `<span>${h(c)}</span>`).join('')}</div>
   ${busy ? `<div class="card rz-busy"><span class="spinner" aria-hidden="true"></span><div><b>Die KI denkt sich Rezepte aus …</b><div class="muted">Das dauert meist 20–60 Sekunden.</div></div></div>` : ''}
-  <div class="stack" style="gap:10px">${list.map((r) => recipeCard(r, favs)).join('')}</div>
+  <div class="stack" style="gap:10px">${list.map((r) => recipeCard(r)).join('')}</div>
   ${!busy && !list.length ? emptyState('basket', 'Nichts Passendes gefunden', 'Lockere die Filter etwas, z. B. Kalorien oder Zeit.') : ''}
   ${!busy && !UI.rzFromAi && UI.rzPool < f.count ? `<p class="hint" style="text-align:center">Nur ${UI.rzPool} Rezepte in der Sammlung passen.</p>` : ''}
   ${!busy && aiReady() && !UI.rzFromAi ? `<button class="btn block rz-aibtn" data-rz="ai" style="margin-top:12px"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/></svg>${f.count} Vorschläge von der KI</button>` : ''}
   ${!busy && UI.rzFromAi ? `<button class="btn block" data-rz="go" style="margin-top:12px">Zurück zur Rezeptsammlung</button>` : ''}`;
 }
 function recipeFavs() {
+  loadCatalog();
   const favs = favSet();
+  const f = UI.favFilter;
   const all = allRecipes();
-  const fav = all.filter((r) => favs.has(r.id));
-  const own = ownRecipes().filter((r) => !favs.has(r.id));
-  return `<div class="rz-top"><button class="link rz-back" data-rz="back" data-v="filter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Rezepte</button><h2>Favoriten</h2>
-    <button class="btn sm" data-rz="new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Eigenes</button></div>
-  <div class="stack" style="gap:10px">${fav.map((r) => recipeCard(r, favs)).join('') || emptyState('relax', 'Noch keine Favoriten', 'Tippe bei einem Rezept auf das Herz, dann steht es hier.')}</div>
-  ${own.length ? `<div class="section-title" style="margin-top:18px">Eigene Rezepte</div><div class="stack" style="gap:10px">${own.map((r) => recipeCard(r, favs)).join('')}</div>` : ''}`;
+  let list = f === 'eigene' ? ownRecipes() : all.filter((r) => favs.has(r.id));
+  if (f === 'matches') list = list.filter((r) => isMatch(r.id));
+  list.sort((a, b) => (isMatch(b.id) ? 1 : 0) - (isMatch(a.id) ? 1 : 0));
+  const nMatch = all.filter((r) => favs.has(r.id) && isMatch(r.id)).length;
+  const chip = (k, l) => `<button class="rz-chip ${f === k ? 'on' : ''}" data-rz="favf" data-v="${k}" aria-pressed="${f === k}">${l}</button>`;
+  return `${rzHead('favs')}
+  <div class="rz-chiprow">${chip('alle', `Alle ${all.filter((r) => favs.has(r.id)).length}`)}${chip('matches', `Matches ${nMatch}`)}${chip('eigene', 'Eigene Rezepte')}
+    <button class="rz-chip" data-rz="new" style="margin-left:auto"><svg viewBox="0 0 24 24" aria-hidden="true" class="rz-ico"><path d="M12 5v14M5 12h14"/></svg>Eigenes</button></div>
+  <div class="stack" style="gap:10px">${list.map((r) => favCard(r)).join('') || emptyState('relax', f === 'matches' ? 'Noch keine Matches' : 'Noch keine Favoriten', f === 'matches' ? 'Wählt beide unter „Gemeinsam wählen“ – was ihr beide mögt, landet hier.' : 'Tippe bei einem Rezept auf das Herz, dann steht es hier.')}</div>
+  <button class="btn block rz-aibtn" data-rz="swipe" style="margin-top:12px">Weiter gemeinsam wählen</button>`;
+}
+function favCard(r) {
+  const l = likesOf(r.id);
+  const badge = l.length >= 2 ? '<span class="rz-like-badge">Match – ihr mögt es beide</span>'
+    : l.length === 1 ? `<span class="rz-only c${cls(l[0])}">Nur ${h(uname(l[0]))}</span>` : '';
+  return `<div class="rz-card">${thumb(r)}
+    <button class="rz-body" data-rz="open" data-v="${h(r.id)}">
+      <b>${h(r.name)}</b>
+      <span class="meta">${[+r.kcal ? `${r.kcal} kcal` : '', +r.time ? `${r.time} Min.` : ''].filter(Boolean).join(' · ')}</span>
+      ${badge}
+    </button>${likers(r.id)}
+  </div>`;
 }
 function recipeDetail() {
   const r = UI.rzCur, p = UI.rzPersons;
-  const favs = favSet(), fav = favs.has(r.id);
+  const fav = iLike(r.id);
+  if (r.loading) return `<div class="rz-top"><button class="link rz-back" data-rz="back" data-v="${UI.rzBack || 'browse'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Zurück</button></div>
+    ${r.img ? `<div class="rz-photo-hero">${photo(r, '')}</div>` : ''}<div class="card rz-busy"><span class="spinner" aria-hidden="true"></span><b>${h(r.name)} wird geladen …</b></div>`;
+  const l = likesOf(r.id);
   const n = r.ing.length - r.ing.filter((_, i) => UI.rzOff.has(i)).length;
   return `<div class="rz-top"><button class="link rz-back" data-rz="back" data-v="${UI.rzBack || 'results'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Zurück</button><span></span>
     ${UI.rzAi[r.id] ? `<button class="btn sm" data-rz="saveAi">Speichern</button>` : `<button class="rz-fav ${fav ? 'on' : ''}" data-rz="fav" data-v="${h(r.id)}" aria-pressed="${fav}" aria-label="${fav ? 'Nicht mehr merken' : 'Merken'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg></button>`}</div>
-  <div class="rz-hero" style="--bc:${dietColor(r.diet)}"><span class="rz-thumb big" aria-hidden="true">${h(r.name.charAt(0))}</span>
-    <div><h1>${h(r.name)}</h1><div class="meta">${dietName(r.diet)} · ${r.time} Min.${(r.meals || []).length ? ' · ' + r.meals.map((m) => MEAL_NAMES[m]).join(', ') : ''}${r.source === 'ai' ? ' · KI-Rezept' : ''}</div></div></div>
+  ${r.img ? `<div class="rz-photo-hero">${photo(r, '')}</div>` : ''}
+  <div class="rz-hero ${r.img ? 'with-photo' : ''}" style="--bc:${dietColor(r.diet)}">${r.img ? '' : `<span class="rz-thumb big" aria-hidden="true">${h(r.name.charAt(0))}</span>`}
+    <div><h1>${h(r.name)}</h1><div class="meta">${[r.diet ? dietName(r.diet) : r.cat, +r.time ? `${r.time} Min.` : '', (r.meals || []).map((m) => MEAL_NAMES[m]).join(', '), r.source === 'ai' ? 'KI-Rezept' : ''].filter(Boolean).join(' · ')}</div>
+    ${l.length ? `<div class="rz-like-line">${likers(r.id)}<span>${l.length >= 2 ? 'Ihr mögt das beide' : `${h(uname(l[0]))} mag das`}</span></div>` : ''}</div></div>
   <div class="rz-grid2" style="margin-top:12px">
     <div class="card stepper-card"><button data-rz="dpers" data-v="-1" aria-label="Weniger Personen">−</button><span><b>${p}</b><small>${p === 1 ? 'Person' : 'Personen'}</small></span><button data-rz="dpers" data-v="1" aria-label="Mehr Personen">+</button></div>
     <div class="card rz-kcal">${+r.kcal ? `<b>${r.kcal} kcal</b><small>pro Portion · ${r.kcal * p} kcal gesamt</small>` : '<b>– kcal</b><small>keine Angabe</small>'}</div>
@@ -791,13 +938,21 @@ function recipeDetail() {
   <button class="btn block" data-rz="plan" style="margin-top:8px"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Im Kalender einplanen</button>
   ${(r.steps || []).length ? `<div class="section-title" style="margin-top:18px">Zubereitung</div><ol class="card rz-steps">${r.steps.map((st) => `<li>${h(st)}</li>`).join('')}</ol>` : ''}
   ${r.own ? `<div class="btns" style="margin-top:12px"><button class="btn" data-rz="edit">Bearbeiten</button><button class="btn danger" data-rz="del">Löschen</button></div>` : ''}
-  ${r.source === 'ai' ? '<p class="hint" style="margin-top:10px">Kalorien und Mengen sind von der KI geschätzt.</p>' : ''}`;
+  ${r.source === 'ai' ? '<p class="hint" style="margin-top:10px">Kalorien und Mengen sind von der KI geschätzt.</p>' : ''}
+  ${r.source === 'catalog' ? `<p class="hint" style="margin-top:10px">${r.translated ? 'Übersetzt; Kalorien und Mengen pro Person von der KI geschätzt. ' : 'Noch nicht übersetzt – Mengen wie im Original. '}Foto und Rezept: <a href="https://www.themealdb.com" target="_blank" rel="noopener">TheMealDB</a></p>` : ''}`;
 }
-function openRecipe(id, back) {
-  const r = findRecipe(id);
+async function openRecipe(id, back) {
+  let r = findRecipe(id);
   if (!r) return;
+  const from = back || (UI.rzView === 'detail' ? UI.rzBack : UI.rzView);
+  if (id.startsWith('c') && !r.ing) {
+    UI.rzCur = { ...r, loading: true }; UI.rzBack = from; UI.rzView = 'detail'; render(); window.scrollTo(0, 0);
+    try { r = UI.catItems[id] = (await api('catalog_item&id=' + encodeURIComponent(id.slice(1)))).recipe; }
+    catch (e) { toast(e.offline ? 'Dieses Rezept braucht beim ersten Öffnen Internet.' : e.message); UI.rzView = from; return render(); }
+    if (UI.rzView !== 'detail' || UI.rzCur?.id !== id) return;
+  }
   UI.rzCur = r;
-  UI.rzBack = back || UI.rzView;
+  UI.rzBack = from;
   UI.rzPersons = UI.rz.persons;
   UI.rzOff = new Set(r.ing.map((x, i) => (x.p ? i : -1)).filter((i) => i >= 0));
   UI.rzView = 'detail';
@@ -817,13 +972,44 @@ async function recipeAction(act, v, el) {
     case 'time': f.time = f.time === +v ? 0 : +v; break;
     case 'kid': f.kid = !f.kid; break;
     case 'go': pickRecipes(); UI.rzView = 'results'; saveRz(); render(); return window.scrollTo(0, 0);
-    case 'back': UI.rzView = v; render(); return window.scrollTo(0, 0);
+    case 'back': UI.rzView = v === 'results' && !UI.rzResults.length ? 'browse' : v; render(); return window.scrollTo(0, 0);
     case 'favs': UI.rzView = 'favs'; render(); return window.scrollTo(0, 0);
     case 'open': return openRecipe(v);
     case 'fav': {
-      const on = !favSet().has(v);
+      const on = !iLike(v);
       await mutate('favorite', { ref: v, on });
-      toast(on ? 'Gemerkt ♥' : 'Aus den Favoriten entfernt');
+      toast(on ? (isMatch(v) ? 'Match! Ihr mögt das beide ♥' : 'Gemerkt ♥') : 'Aus den Favoriten entfernt');
+      return;
+    }
+    case 'tab': UI.rzView = v; UI.rzMatch = null; render(); return window.scrollTo(0, 0);
+    case 'chip': UI.rzChip = UI.rzChip === v && v !== 'alle' ? 'alle' : v; UI.rzLimit = 30; return render();
+    case 'favf': UI.favFilter = v; return render();
+    case 'swipe': UI.rzView = 'swipe'; UI.swipe = null; UI.rzMatch = null; render(); return window.scrollTo(0, 0);
+    case 'matches': UI.rzView = 'favs'; UI.favFilter = 'matches'; UI.rzMatch = null; render(); return window.scrollTo(0, 0);
+    case 'nope': {
+      const nope = JSON.parse(localStorage.getItem('rzNope') || '[]');
+      nope.push(UI.swipe.shift());
+      localStorage.setItem('rzNope', JSON.stringify(nope.slice(-3000)));
+      UI.rzMatch = null;
+      return render();
+    }
+    case 'like': {
+      const id = UI.swipe.shift();
+      const r = findRecipe(id);
+      await mutate('favorite', { ref: id, on: true });
+      UI.rzMatch = isMatch(id) ? r.name : null;
+      if (!UI.rzMatch) toast('Gemerkt ♥');
+      return render();
+    }
+    case 'catSync': {
+      toast('Katalog wird geladen … (ca. 20 Sekunden)');
+      try { applyCatalog(await api('catalog_sync', {})); toast(`${CATALOG.meta.count} Rezepte im Katalog`); } catch (e) { toast(e.message); }
+      return;
+    }
+    case 'catTranslate': {
+      const n = CATALOG.meta.count - CATALOG.meta.translated;
+      if (!confirm(`${n} Rezepte ins Deutsche übersetzen?\n\nEinmalig ca. 5–8 € über euren Anthropic-Schlüssel. Dauert meist unter einer Stunde; die App kann solange geschlossen sein.`)) return;
+      try { applyCatalog(await api('catalog_translate', {})); toast('Übersetzung gestartet'); } catch (e) { toast(e.message); }
       return;
     }
     case 'dpers': UI.rzPersons = Math.max(1, Math.min(12, UI.rzPersons + +v)); return render();
@@ -957,6 +1143,22 @@ function openRecipeForm(rec = null) {
   });
 }
 
+/* Einstellungen: Rezeptkatalog */
+function catalogSettingsCard() {
+  const m = CATALOG?.meta;
+  const status = !m ? 'Wird beim ersten Öffnen von „Rezepte“ geladen.' : !m.count ? 'Noch nicht geladen.'
+    : `${m.count} Rezepte, davon ${m.translated} auf Deutsch.${catalogBusy() ? ` Übersetzung läuft: ${m.batch.done} von ${m.batch.total}.` : ''}`;
+  return `<div class="card stack" style="gap:10px"><b>Rezeptkatalog (TheMealDB)</b>
+    <span class="hint">${status}</span>
+    <div class="btns" style="margin-top:0"><button type="button" class="btn" id="catSyncBtn">${m?.count ? 'Aktualisieren' : 'Katalog laden'}</button>
+    ${m && m.count > m.translated && !catalogBusy() ? `<button type="button" class="btn primary" id="catTrBtn" ${aiReady() ? '' : 'disabled'}>Übersetzen</button>` : ''}</div>
+    ${m && m.count > m.translated && !aiReady() ? '<span class="hint">Zum Übersetzen zuerst den KI-Schlüssel eintragen.</span>' : ''}</div>`;
+}
+function bindCatalogSettings() {
+  $('#catSyncBtn', sheet)?.addEventListener('click', () => { sheet.close(); location.hash = '#rezepte'; UI.rzView = 'browse'; recipeAction('catSync'); });
+  $('#catTrBtn', sheet)?.addEventListener('click', () => { sheet.close(); location.hash = '#rezepte'; UI.rzView = 'browse'; recipeAction('catTranslate'); });
+}
+
 /* Einstellungen: KI-Schlüssel */
 function aiSettingsCard() {
   const ai = S.ai || {};
@@ -976,6 +1178,20 @@ function bindAiSettings() {
     if (!confirm('KI-Schlüssel entfernen?')) return;
     try { S = await api('ai_key', { key: '' }); toast('KI-Schlüssel entfernt'); sheet.close(); render(); } catch (e) { toast(e.message); }
   });
+}
+
+/* Beim Scrollen weitere Kacheln nachladen */
+function watchMore() {
+  UI.rzObs?.disconnect();
+  const more = $('#rzMore');
+  if (!more || !('IntersectionObserver' in window)) return;
+  UI.rzObs = new IntersectionObserver((entries) => {
+    if (!entries.some((e) => e.isIntersecting)) return;
+    UI.rzLimit += 30;
+    $('#rzGrid').innerHTML = browseGrid();
+    watchMore();
+  }, { rootMargin: '600px' });
+  UI.rzObs.observe(more);
 }
 
 /* ---------- Einkauf ---------- */
@@ -1345,6 +1561,12 @@ function bindView(r) {
     });
   }
   if (r === 'rezepte') {
+    const search = $('#rzSearch');
+    search?.addEventListener('input', () => {
+      clearTimeout(UI.rzSearchT);
+      UI.rzSearchT = setTimeout(() => { UI.rzQuery = search.value; UI.rzLimit = 30; $('#rzGrid').innerHTML = browseGrid(); watchMore(); }, 180);
+    });
+    watchMore();
     $('#rzKcal')?.addEventListener('input', (e) => { $('#rzKcalLbl').textContent = `${e.target.value} kcal`; $('#rzKcalHint').textContent = kcalHint(+e.target.value); });
   }
   if (r === 'kalender' && UI.calMode === 'tag') {
@@ -1353,7 +1575,7 @@ function bindView(r) {
     tl.scrollTop = UI.sel ? Math.max(0, UI.sel.start / 60 * 48 - 96) : UI.calDate === today() ? Math.max(0, nowM / 60 * 48 - 96) : 7 * 48;
     if (UI.sel) bindSelection(tl);
   }
-  $('#fab').hidden = !!(UI.sel && r === 'kalender') || (r === 'rezepte' && UI.rzView === 'detail');
+  $('#fab').hidden = !!(UI.sel && r === 'kalender') || (r === 'rezepte' && (UI.rzView === 'detail' || UI.rzView === 'swipe'));
   app.onclick = async (ev) => {
     const b = ev.target.closest('[data-rz],[data-act],[data-open],[data-del],[data-filter],[data-cmode],[data-listfilter],[data-calmode],[data-calnav],[data-day],[data-gotoday]');
     if (!b) return;
@@ -1793,6 +2015,7 @@ function openSettings() {
       <label class="field"><span>Dein Passwort zur Bestätigung</span><input type="password" id="ownPw2" autocomplete="current-password"></label>
       <button type="button" class="btn block" id="codeBtn">${UI.hasRecovery === false ? 'Code erstellen' : 'Neuen Code erstellen'}</button></div>
     ${aiSettingsCard()}
+    ${catalogSettingsCard()}
     <div class="card stack" style="gap:10px"><b>Daten sichern &amp; übertragen</b>
       <span class="hint">Lade eine Sicherung als Datei herunter oder übernimm Daten aus einer anderen Familien-App, z. B. der alten Version auf Netlify.</span>
       <a class="btn block" href="api.php?action=export" download>Sicherung herunterladen</a>
@@ -1825,6 +2048,7 @@ function openSettings() {
   });
   $('#importBtn').addEventListener('click', () => openImport());
   bindAiSettings();
+  bindCatalogSettings();
 }
 
 /* ---------- Daten übernehmen: von einer anderen Familien-App oder aus einer Sicherungsdatei ---------- */

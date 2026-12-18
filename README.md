@@ -46,6 +46,21 @@ Anzahl Vorschläge, Kalorien höchstens (je Portion oder je Gericht), Mahlzeit, 
 
   Eine KI-Suche kostet je nach Anzahl ein paar Cent. Die Kalorien sind von der KI geschätzt.
 
+### Rezeptkatalog mit Fotos (TheMealDB)
+
+Unter **Rezepte → Entdecken** scrollt ihr durch rund 800 Rezepte mit Fotos aus der freien Datenbank
+[TheMealDB](https://www.themealdb.com), zusammen mit der eingebauten Sammlung und euren eigenen Rezepten.
+Es gibt eine Suche und die Filter Vegan, Veggie, Fisch, Fleisch, Dessert und Schnell.
+
+- **Einrichten:** Beim ersten Öffnen auf **„Katalog laden“** tippen (ca. 20 Sekunden).
+- **Auf Deutsch:** Die Rezepte kommen auf Englisch. Mit eingetragenem KI-Schlüssel erscheint **„Übersetzen“**.
+  Claude übersetzt dann alle Rezepte einmalig, rechnet die Mengen pro Person um und schätzt Kalorien und
+  Ernährungsform. Das läuft als Batch im Hintergrund (halber Preis, meist unter einer Stunde, einmalig ca. 5–8 €).
+  Die App darf dabei geschlossen sein. Die Ergebnisse holt sie beim nächsten Öffnen ab.
+- **Gemeinsam wählen:** Jeder tippt für sich ♥ oder ✕. Rezepte, die der andere schon mag, kommen zuerst.
+  Mögt ihr beide dasselbe, ist es ein **Match**. Unter **Favoriten → Matches** stehen alle Matches.
+- Die Fotos werden direkt von TheMealDB geladen. Die Quelle steht bei jedem Rezept.
+
 ## Als App nutzen (PWA)
 
 Die Familien-App ist eine **Progressive Web App**: Sie wird wie eine echte App installiert,
