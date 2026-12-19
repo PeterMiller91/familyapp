@@ -724,12 +724,12 @@ function catalogTranslate(): array
             'system' => [['type' => 'text', 'text' => CATALOG_SYSTEM, 'cacheControl' => ['type' => 'ephemeral']]],
             'messages' => [['role' => 'user', 'content' => json_encode(['name' => $en['name'], 'category' => $en['category'], 'cuisine' => $en['area'], 'ingredients' => $en['ing'], 'instructions' => $en['instr']], JSON_UNESCAPED_UNICODE)]],
             'outputConfig' => ['effort' => 'low', 'format' => ['type' => 'json_schema', 'schema' => catalogSchema()]],
-            'fallbacks' => 'default',
+            // Hinweis: Batches kennen kein „fallbacks“; abgelehnte Rezepte bleiben englisch und können erneut übersetzt werden
         ]];
     }
     if (!$requests) fail('Alle Rezepte sind schon übersetzt.', 409);
     try {
-        $batch = aiClient()->beta->messages->batches->create(requests: $requests, betas: ['server-side-fallback-2026-07-01']);
+        $batch = aiClient()->messages->batches->create(requests: $requests);
     } catch (\Anthropic\Core\Exceptions\AuthenticationException $e) {
         fail('Der KI-Schlüssel wird nicht akzeptiert. Bitte in den Einstellungen prüfen.', 502);
     } catch (\Anthropic\Core\Exceptions\APIStatusException $e) {
@@ -752,7 +752,7 @@ function catalogPoll(): array
     @set_time_limit(300);
     $client = aiClient();
     try {
-        $batch = $client->beta->messages->batches->retrieve($b['id'], betas: ['server-side-fallback-2026-07-01']);
+        $batch = $client->messages->batches->retrieve($b['id']);
     } catch (\Anthropic\Core\Exceptions\APIException $e) {
         $b['checked'] = time(); $meta['batch'] = $b; ksetJson('config/catalog_meta', $meta);
         return catalogList((string)$meta['ver']);
@@ -763,7 +763,7 @@ function catalogPoll(): array
     $b['status'] = $batch->processingStatus;
     if ($batch->processingStatus === 'ended') {
         $ok = 0; $bad = 0;
-        foreach ($client->beta->messages->batches->resultsStream($b['id'], betas: ['server-side-fallback-2026-07-01']) as $entry) {
+        foreach ($client->messages->batches->resultsStream($b['id']) as $entry) {
             $id = preg_replace('/[^0-9]/', '', $entry->customID);
             $row = kjson("catalog/$id");
             if (!$row || $entry->result->type !== 'succeeded' || $entry->result->message->stopReason !== 'end_turn') { $bad++; continue; }
