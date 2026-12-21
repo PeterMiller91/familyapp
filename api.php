@@ -37,10 +37,15 @@ const TABLES = [
     ],
     // Favoriten: „b12“ = eingebautes Rezept, „r<id>“ = eigenes Rezept
     'favorites' => ['ref' => 'text'],
+    // Vorrat: nur für eine Person sichtbar (siehe pantryOwner). qty = Anzahl Packungen
+    'pantry' => [
+        'name' => 'text', 'brand' => 'text', 'size' => 'text', 'ean' => 'ean', 'qty' => 'int',
+        'place' => ['Kühlschrank', 'Vorrat', 'Tiefkühl', 'Keller'], 'mhd' => 'date', 'image' => 'image', 'category' => 'text',
+    ],
 ];
 const SHOP_CATS = ['Obst & Gemüse', 'Backwaren', 'Kühlregal', 'Fleisch & Fisch', 'Tiefkühl', 'Vorrat', 'Getränke', 'Drogerie', 'Haushalt', 'Sonstiges'];
 const MEALS = ['fruehstueck', 'mittag', 'abend'];
-const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name', 'recipes' => 'name', 'favorites' => 'ref'];
+const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name', 'recipes' => 'name', 'favorites' => 'ref', 'pantry' => 'name'];
 const DEFAULTS = [
     'shopping' => ['name' => '', 'category' => 'Sonstiges', 'amount' => '', 'done' => 0, 'recipe' => ''],
     'tasks' => ['title' => '', 'note' => '', 'assigned_to' => 0, 'due_date' => '', 'due_time' => '', 'priority' => 'normal', 'repeat' => 'none', 'days' => '', 'status' => 'offen'],
@@ -50,6 +55,7 @@ const DEFAULTS = [
     'categories' => ['name' => '', 'color' => '#0D9488'],
     'recipes' => ['name' => '', 'diet' => 'vegetarisch', 'meals' => ['mittag', 'abend'], 'time' => 30, 'kcal' => 0, 'kid' => 0, 'ing' => [], 'steps' => [], 'source' => 'own'],
     'favorites' => ['ref' => ''],
+    'pantry' => ['name' => '', 'brand' => '', 'size' => '', 'ean' => '', 'qty' => 1, 'place' => 'Vorrat', 'mhd' => '', 'image' => '', 'category' => 'Vorrat'],
 ];
 const DEFAULT_CATEGORIES = [
     ['Haushalt', '#0D9488'], ['Arbeit', '#475569'], ['Familie', '#CA8A04'], ['Sport', '#16A34A'], ['Freizeit', '#DB2777'], ['Erholung', '#0284C7'],
@@ -251,6 +257,14 @@ function clean(string $table, array $input, array $userIds): array
             $s = (string)($v ?? '');
             if (!preg_match('/^#[0-9A-Fa-f]{6}$/', $s)) fail('Ungültige Farbe');
             $out[$field] = strtoupper($s);
+        } elseif ($rule === 'ean') {
+            $s = preg_replace('/\D/', '', (string)($v ?? ''));
+            if ($s !== '' && (strlen($s) < 6 || strlen($s) > 14)) fail('Ungültiger Barcode');
+            $out[$field] = $s;
+        } elseif ($rule === 'image') {
+            // Nur Produktfotos von Open Food Facts
+            $s = trim((string)($v ?? ''));
+            $out[$field] = preg_match('#^https://images\.openfoodfacts\.org/[A-Za-z0-9/._-]+$#', $s) ? $s : '';
         } elseif ($rule === 'year') {
             $s = (string)($v ?? '');
             if ($s !== '' && !preg_match('/^\d{4}$/', $s)) fail('Ungültiges Jahr');
@@ -265,7 +279,7 @@ function newId(): int { return (int)(microtime(true) * 1000) * 1000 + random_int
 function state(int $me): array
 {
     ['shopping' => $shopping, 'tasks' => $tasks, 'events' => $events, 'reminders' => $reminders, 'blocks' => $blocks,
-     'categories' => $categories, 'recipes' => $recipes, 'favorites' => $favorites] = kall(DATA_TABLES);
+     'categories' => $categories, 'recipes' => $recipes, 'favorites' => $favorites, 'pantry' => $pantry] = kall(DATA_TABLES);
     if (!$categories && kget('config/cats_seeded') === null) {
         // Beim ersten Mal ein paar Kategorien anlegen; danach entscheidet ihr selbst
         $base = newId();
@@ -283,11 +297,80 @@ function state(int $me): array
     usort($blocks, fn($a, $b) => strcmp($a['date'], $b['date']) ?: strcmp((string)$a['start_time'], (string)$b['start_time']));
     usort($categories, fn($a, $b) => $a['id'] <=> $b['id']);
     usort($recipes, fn($a, $b) => strcmp(mb_strtolower($a['name']), mb_strtolower($b['name'])));
-    return [
+    $owner = pantryOwner();
+    $share = kget('config/pantry_share') === '1';
+    if ($me === $owner) {
+        usort($pantry, fn($a, $b) => strcmp(mb_strtolower($a['name']), mb_strtolower($b['name'])));
+        $pantryOut = ['pantry' => $pantry, 'pantry_share' => $share];
+    } else {
+        // Die andere Person sieht den Vorrat nicht – höchstens, was schon da ist (für die Warnung beim Eintragen)
+        $have = $share ? array_values(array_map(fn($x) => ['name' => $x['name'], 'qty' => (int)$x['qty']], array_filter($pantry, fn($x) => (int)$x['qty'] > 0))) : [];
+        $pantryOut = ['pantry_have' => $have];
+    }
+    return array_merge([
         'me' => $me, 'users' => publicUsers(getUsers()), 'shopping' => $shopping, 'tasks' => $tasks, 'events' => $events,
         'reminders' => $reminders, 'blocks' => $blocks, 'categories' => $categories,
         'recipes' => $recipes, 'favorites' => $favorites, 'ai' => aiStatus(), 'rev' => currentRev(), 'serverTime' => now(),
+        'pantry_owner' => $owner,
+    ], $pantryOut);
+}
+
+/* ---------- Vorrat ---------- */
+// Der Vorrat gehört der Person, die die App eingerichtet hat (Nr. 1)
+function pantryOwner(): int { return (int)(kget('config/pantry_owner') ?? '1'); }
+function pantryOnly(int $me): void { if ($me !== pantryOwner()) fail('Der Vorrat ist nur für eine Person sichtbar.', 403); }
+
+/* Open-Food-Facts-Kategorien grob auf die Abteilungen der Einkaufsliste abbilden */
+function offCategory(array $tags): string
+{
+    $t = ' ' . implode(' ', $tags) . ' ';
+    $map = [
+        'Tiefkühl' => ['frozen'], 'Getränke' => ['beverages', 'drinks', 'waters', 'juices', 'sodas', 'beers', 'wines', 'coffees', 'teas'],
+        'Kühlregal' => ['dairies', 'cheeses', 'yogurts', 'milks', 'butters', 'creams', 'eggs', 'tofu'],
+        'Fleisch & Fisch' => ['meats', 'fishes', 'seafood', 'sausages', 'hams', 'poultries'],
+        'Obst & Gemüse' => ['fresh-fruits', 'fresh-vegetables', 'fruits', 'vegetables'], 'Backwaren' => ['breads', 'pastries', 'viennoiseries'],
+        'Drogerie' => ['cosmetics', 'hygiene'],
     ];
+    foreach ($map as $cat => $keys) foreach ($keys as $k) if (str_contains($t, ':' . $k . ' ')) return $cat;
+    return 'Vorrat';
+}
+/* Produkt zu einem Barcode: zuerst das, was ihr selbst schon eingetragen habt, dann Open Food Facts */
+function eanLookup(string $code): array
+{
+    $code = preg_replace('/\D/', '', $code);
+    if (strlen($code) < 6 || strlen($code) > 14) fail('Ungültiger Barcode');
+    $known = kjson("config/ean/$code");
+    if ($known) return ['product' => $known, 'source' => 'eigene'];
+    $url = 'https://world.openfoodfacts.org/api/v2/product/' . $code . '.json?fields=product_name,product_name_de,generic_name_de,brands,quantity,image_front_small_url,categories_tags';
+    $text = false;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 8, CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_USERAGENT => 'Familienapp/1.0 (privat)', CURLOPT_PROTOCOLS => CURLPROTO_HTTPS]);
+        $text = curl_exec($ch);
+    } else {
+        $text = @file_get_contents($url, false, stream_context_create(['http' => ['timeout' => 8, 'header' => 'User-Agent: Familienapp/1.0 (privat)']]));
+    }
+    if ($text === false) return ['product' => null, 'offline' => true];
+    $j = json_decode((string)$text, true);
+    $p = is_array($j['product'] ?? null) ? $j['product'] : null;
+    $name = trim((string)($p['product_name_de'] ?? '')) ?: trim((string)($p['product_name'] ?? '')) ?: trim((string)($p['generic_name_de'] ?? ''));
+    if (!$p || $name === '') return ['product' => null];
+    $img = (string)($p['image_front_small_url'] ?? '');
+    $product = [
+        'name' => mb_substr($name, 0, 120), 'brand' => mb_substr(trim(explode(',', (string)($p['brands'] ?? ''))[0]), 0, 60),
+        'size' => mb_substr(trim((string)($p['quantity'] ?? '')), 0, 30),
+        'image' => preg_match('#^https://images\.openfoodfacts\.org/[A-Za-z0-9/._-]+$#', $img) ? $img : '',
+        'category' => offCategory(is_array($p['categories_tags'] ?? null) ? $p['categories_tags'] : []),
+    ];
+    kset("config/ean/$code", json_encode($product, JSON_UNESCAPED_UNICODE));
+    return ['product' => $product, 'source' => 'openfoodfacts'];
+}
+/* Was ihr zu einem Barcode eintragt, merkt sich die App fürs nächste Mal */
+function rememberEan(array $x): void
+{
+    if (($x['ean'] ?? '') === '' || ($x['name'] ?? '') === '') return;
+    kset('config/ean/' . $x['ean'], json_encode(['name' => $x['name'], 'brand' => $x['brand'] ?? '', 'size' => $x['size'] ?? '', 'image' => $x['image'] ?? '', 'category' => $x['category'] ?? 'Vorrat'], JSON_UNESCAPED_UNICODE));
 }
 
 /* Ein Zeitblock der Art „Aufgabe“ hat eine Aufgabe in der Aufgabenliste: anlegen, mitändern oder entfernen */
@@ -318,12 +401,12 @@ function syncBlockTask(array &$b, int $me): void
 }
 
 /* ---------- Sichern, Übernehmen ---------- */
-const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories', 'recipes', 'favorites'];
+const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories', 'recipes', 'favorites', 'pantry'];
 
-function exportData(): array
+function exportData(int $me): array
 {
     $data = [];
-    foreach (DATA_TABLES as $t) $data[$t] = klist($t);
+    foreach (DATA_TABLES as $t) if ($t !== 'pantry' || $me === pantryOwner()) $data[$t] = klist($t);
     return ['app' => 'familienapp', 'version' => 1, 'exported_at' => now(), 'users' => publicUsers(getUsers()), 'data' => $data];
 }
 
@@ -331,7 +414,7 @@ function exportData(): array
 function importData(array $src, string $mode, int $me, array $users): array
 {
     $data = is_array($src['data'] ?? null) ? $src['data'] : $src;
-    $present = array_values(array_filter(DATA_TABLES, fn($t) => is_array($data[$t] ?? null)));
+    $present = array_values(array_filter(DATA_TABLES, fn($t) => is_array($data[$t] ?? null) && ($t !== 'pantry' || $me === pantryOwner())));
     if (!$present) fail('Darin wurden keine Daten der Familien-App gefunden.');
     $ids = array_map(fn($u) => $u['id'], $users);
     // Personen über den Namen zuordnen, sonst über die Nummer
@@ -829,7 +912,15 @@ function handle(): never
     if ($action === 'export') {
         // Sicherung als Datei herunterladen
         if (!currentUser()) fail('Nicht angemeldet', 401);
-        out(exportData(), 200, ['Content-Disposition: attachment; filename="familienapp-sicherung-' . date('Y-m-d') . '.json"']);
+        out(exportData(currentUser()), 200, ['Content-Disposition: attachment; filename="familienapp-sicherung-' . date('Y-m-d') . '.json"']);
+    }
+
+    if ($action === 'ean') {
+        // Barcode nachschlagen (außerhalb der Datenbank-Sperre, die Abfrage dauert ein paar Sekunden)
+        $me = currentUser();
+        if (!$me) fail('Nicht angemeldet', 401);
+        pantryOnly($me);
+        out(eanLookup((string)($_GET['code'] ?? '')));
     }
 
     if ($action === 'ai_recipes') {
@@ -922,6 +1013,7 @@ function route(string $action, array $body, callable $post): array
         case 'save': {
             $post();
             if (!isset(TABLES[$table])) fail('Unbekannte Liste');
+            if ($table === 'pantry') pantryOnly($me);
             $input = is_array($body['item'] ?? null) ? $body['item'] : [];
             $data = clean($table, $input, $userIds);
             $id = (int)($input['id'] ?? 0);
@@ -941,6 +1033,7 @@ function route(string $action, array $body, callable $post): array
                     }
                 }
                 ksetJson("$table/$id", $next);
+                if ($table === 'pantry') rememberEan($next);
             } else {
                 if (($data[TITLE_FIELD[$table]] ?? '') === '') fail('Bitte einen Titel eingeben');
                 if ($table === 'tasks') {
@@ -952,6 +1045,7 @@ function route(string $action, array $body, callable $post): array
                 $next = array_merge(DEFAULTS[$table], $data, ['id' => $nid, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]);
                 if ($table === 'blocks') syncBlockTask($next, $me);
                 ksetJson("$table/$nid", $next);
+                if ($table === 'pantry') rememberEan($next);
             }
             return state($me);
         }
@@ -959,6 +1053,7 @@ function route(string $action, array $body, callable $post): array
         case 'delete': {
             $post();
             if (!isset(TABLES[$table])) fail('Unbekannte Liste');
+            if ($table === 'pantry') pantryOnly($me);
             $delId = (int)($body['id'] ?? 0);
             if ($table === 'blocks') {
                 // Zeitblock als Aufgabe: die verknüpfte Aufgabe verschwindet mit
@@ -996,6 +1091,15 @@ function route(string $action, array $body, callable $post): array
                 ksetJson("favorites/$nid", ['ref' => $ref, 'id' => $nid, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]);
             }
             if (empty($body['on']) && $hit) kdel('favorites/' . $hit['id']);
+            return state($me);
+        }
+
+        case 'pantry_share': {
+            // Darf die andere Person beim Eintragen gewarnt werden, wenn etwas schon da ist?
+            $post();
+            pantryOnly($me);
+            kset('config/pantry_share', empty($body['on']) ? '0' : '1');
+            bumpRev();
             return state($me);
         }
 

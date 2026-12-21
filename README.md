@@ -61,6 +61,22 @@ Es gibt eine Suche und die Filter Vegan, Veggie, Fisch, Fleisch, Dessert und Sch
   Mögt ihr beide dasselbe, ist es ein **Match**. Unter **Favoriten → Matches** stehen alle Matches.
 - Die Fotos werden direkt von TheMealDB geladen. Die Quelle steht bei jedem Rezept.
 
+## Vorrat mit Barcode-Scanner
+
+Unter **Einkauf → Vorrat** (nur für die Person, die bei der Einrichtung als Erste eingetragen wurde):
+
+- **Scannen:** Kamera auf den Barcode (EAN) halten. *Einlagern* zählt +1, *Verbrauchen* −1.
+  Dieselbe Packung zählt erst wieder, wenn sie kurz aus dem Bild war.
+- Neue Produkte kommen mit Name, Marke, Größe und Foto aus **Open Food Facts** (kostenlos, ohne Anmeldung).
+  Unbekannte Barcodes trägst du einmal selbst ein, danach kennt die App sie.
+- Lagerort, Anzahl und Mindesthaltbarkeit (Erinnerung 3 Tage vorher, Hinweis auf der Startseite).
+- **Kein Doppelkauf:** Steht etwas schon im Vorrat, warnt die Einkaufsliste beim Eintragen; bei Rezepten
+  sind vorhandene Zutaten schon abgewählt. In den Einstellungen lässt sich die Warnung auch für die andere
+  Person einschalten – sie sieht dann nur Name und Anzahl des betroffenen Artikels, nie den ganzen Vorrat.
+- Android/Chrome nutzt die eingebaute Barcode-Erkennung, iPhone/Safari die mitgelieferte Bibliothek in `lib/`
+  (MIT/Apache-2.0, siehe `lib/LIZENZEN.txt`). Die Kamera braucht HTTPS.
+- Der Server fragt Open Food Facts direkt ab (ausgehende HTTPS-Verbindung zu `world.openfoodfacts.org`).
+
 ## Als App nutzen (PWA)
 
 Die Familien-App ist eine **Progressive Web App**: Sie wird wie eine echte App installiert,

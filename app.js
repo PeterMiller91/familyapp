@@ -13,6 +13,7 @@ const UI = {
   sel: null,
   calDate: null,
   taskFilter: 'mine',
+  shopTab: localStorage.getItem('shopTab') || 'liste',
   later: new Set(JSON.parse(sessionStorage.getItem('later') || '[]')),
 };
 
@@ -80,6 +81,7 @@ const LOCAL_DEFAULTS = {
   blocks: { kind: 'cat', category: '', owner: 0, color_by: 'person', repeat: 'none', remind: 'none', note: '', task_id: 0 },
   categories: { color: '#0D9488' },
   recipes: { diet: 'vegetarisch', meals: ['mittag', 'abend'], time: 30, kcal: 0, kid: 0, ing: [], steps: [], source: 'own' },
+  pantry: { name: '', brand: '', size: '', ean: '', qty: 1, place: 'Vorrat', mhd: '', image: '', category: 'Vorrat' },
 };
 /* Wartende Neuanlage zu einer vorläufigen (negativen) ID finden */
 function queuedCreate(tmp) {
@@ -594,6 +596,7 @@ function viewStart() {
       <div class="btns"><button class="btn primary" data-act="accept" data-id="${x.id}">Annehmen</button><button class="btn" data-act="later" data-id="${x.id}">Später</button></div>
     </div>`).join('')}
 
+    ${pantryMine() && pantry().some(mhdSoon) ? (() => { const soon = pantry().filter(mhdSoon).sort((a, b) => cmp(a.mhd, b.mhd)); return `<button class="card p-soon p-soon-start" data-act="pantry"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg><span><b>Vorrat: ${soon.length === 1 ? '1 Artikel läuft' : soon.length + ' Artikel laufen'} bald ab</b><br>${soon.slice(0, 3).map((x) => `${h(x.name)} (${mhdText(x.mhd)})`).join(', ')}</span></button>`; })() : ''}
     <div class="card">
       <div class="row-between"><h2 style="font-size:16px">Heute</h2><button class="link" data-act="goday">Tagesansicht</button></div>
       <div style="margin-top:8px">${todayOcc.length ? todayOcc.map(agendaRow).join('') : emptyState('relax', 'Heute steht nichts an', 'Zeit für euch zwei.')}</div>
@@ -933,7 +936,7 @@ function recipeDetail() {
     <div class="card rz-kcal">${+r.kcal ? `<b>${r.kcal} kcal</b><small>pro Portion · ${r.kcal * p} kcal gesamt</small>` : '<b>– kcal</b><small>keine Angabe</small>'}</div>
   </div>
   <div class="row-between" style="margin:16px 2px 6px"><b>Zutaten</b><span class="hint">Haken weg = habe ich schon</span></div>
-  <div class="list rz-ing">${r.ing.map((x, i) => `<label class="li"><input type="checkbox" class="check" data-rzing="${i}" ${UI.rzOff.has(i) ? '' : 'checked'}><span class="grow name">${h(x.n)}</span><span class="amount">${h(fmtAmount(x.q, x.u, p))}</span></label>`).join('')}</div>
+  <div class="list rz-ing">${r.ing.map((x, i) => `<label class="li"><input type="checkbox" class="check" data-rzing="${i}" ${UI.rzOff.has(i) ? '' : 'checked'}><span class="grow name">${h(x.n)}</span>${inStock(x.n).length ? '<span class="rtag" style="background:var(--primary-bg);color:var(--primary)">im Vorrat</span>' : ''}<span class="amount">${h(fmtAmount(x.q, x.u, p))}</span></label>`).join('')}</div>
   <button class="btn primary block rz-go" data-rz="toShop" ${n ? '' : 'disabled'} style="margin-top:12px"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.5 12h12L22 7H6"/></svg>${n} ${n === 1 ? 'Zutat' : 'Zutaten'} auf die Einkaufsliste</button>
   <button class="btn block" data-rz="plan" style="margin-top:8px"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Im Kalender einplanen</button>
   ${(r.steps || []).length ? `<div class="section-title" style="margin-top:18px">Zubereitung</div><ol class="card rz-steps">${r.steps.map((st) => `<li>${h(st)}</li>`).join('')}</ol>` : ''}
@@ -954,7 +957,7 @@ async function openRecipe(id, back) {
   UI.rzCur = r;
   UI.rzBack = from;
   UI.rzPersons = UI.rz.persons;
-  UI.rzOff = new Set(r.ing.map((x, i) => (x.p ? i : -1)).filter((i) => i >= 0));
+  UI.rzOff = new Set(r.ing.map((x, i) => (x.p || inStock(x.n).length ? i : -1)).filter((i) => i >= 0));
   UI.rzView = 'detail';
   render();
   window.scrollTo(0, 0);
@@ -1196,6 +1199,7 @@ function watchMore() {
 
 /* ---------- Einkauf ---------- */
 function viewShopping() {
+  if (UI.shopTab === 'vorrat' && pantryMine()) return viewPantry();
   const open = S.shopping.filter((s) => !+s.done);
   const done = S.shopping.filter((s) => +s.done).sort((a, b) => cmp(b.updated_at, a.updated_at));
   const lastCat = localStorage.getItem('lastCat') || 'Sonstiges';
@@ -1206,12 +1210,14 @@ function viewShopping() {
   return `
   ${header('Einkaufsliste', `${open.length} offen${last ? ` · zuletzt geändert von ${h(uname(last.created_by))}` : ''}`,
     `<button class="icon-btn" data-act="exportShop" style="width:auto;padding:0 14px;gap:6px;font-size:14px;font-weight:600" ${open.length ? '' : 'disabled'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></svg>Exportieren</button>`)}
+  ${shopSeg()}
   <form class="card quickadd" id="shopAdd">
     <label for="shopName" class="small muted" style="font-weight:600">Artikel hinzufügen</label>
     <div class="row">
       <input id="shopName" name="name" list="shopKnown" placeholder="z. B. Hafermilch" autocomplete="off" required style="flex:1">
       <button class="btn primary" type="submit">Hinzufügen</button>
     </div>
+    <div id="shopWarn"></div>
     <datalist id="shopKnown">${known.map((n) => `<option value="${h(n)}">`).join('')}</datalist>
     <div class="row">
       <select name="category" aria-label="Kategorie" style="flex:1">${listOpts(CATEGORIES, lastCat)}</select>
@@ -1548,12 +1554,30 @@ const nowHM = () => `${pad(new Date().getHours())}:${pad(new Date().getMinutes()
 /* ---------- Ereignisse ---------- */
 function bindView(r) {
   const app = $('#app');
-  if (r === 'einkauf') {
+  if (r === 'einkauf' && $('#pSearch')) {
+    $('#pSearch').addEventListener('input', (e) => { UI.pQuery = e.target.value; $('#pList').innerHTML = pantryList(); });
+  }
+  if (r === 'einkauf' && $('#shopAdd')) {
+    const addShop = async (fd) => {
+      localStorage.setItem('lastCat', fd.get('category'));
+      if (await save('shopping', { name: fd.get('name'), category: fd.get('category'), amount: fd.get('amount') })) $('#shopName')?.focus();
+    };
     $('#shopAdd').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const fd = new FormData(ev.target);
-      localStorage.setItem('lastCat', fd.get('category'));
-      if (await save('shopping', { name: fd.get('name'), category: fd.get('category'), amount: fd.get('amount') })) $('#shopName')?.focus();
+      // Schon im Vorrat? Erst nachfragen, damit nichts doppelt gekauft wird
+      const hits = inStock(String(fd.get('name') || ''));
+      if (!hits.length) return addShop(fd);
+      const w = $('#shopWarn');
+      w.innerHTML = shopWarnHtml(fd.get('name'), hits);
+      w.onclick = async (e) => {
+        const b = e.target.closest('[data-warn]');
+        if (!b) return;
+        w.innerHTML = '';
+        if (b.dataset.warn === 'yes') return addShop(fd);
+        $('#shopName').value = ''; $('#shopName').focus();
+        toast('Gut – nicht auf die Liste gesetzt');
+      };
     });
     $('#shopName').addEventListener('change', (ev) => {
       const prev = S.shopping.find((s) => s.name.toLowerCase() === ev.target.value.trim().toLowerCase());
@@ -1625,6 +1649,14 @@ function bindView(r) {
         break;
       }
       case 'exportShop': openShopExport(); break;
+      case 'shopTab': UI.shopTab = ds.v; localStorage.setItem('shopTab', ds.v); render.last = ''; return render();
+      case 'pPlace': UI.pPlace = ds.v; return render();
+      case 'pq': return pantryQty(+ds.id, +ds.v);
+      case 'pOpen': return openPantryForm(pantry().find((x) => +x.id === +ds.id));
+      case 'pToShop': return pantryToShop(+ds.id);
+      case 'pDel': { const x = pantry().find((i) => +i.id === +ds.id); if (x && confirm(`${x.name} aus dem Vorrat löschen?`)) del('pantry', x.id); break; }
+      case 'scan': return openScanner();
+      case 'pantry': UI.shopTab = 'vorrat'; localStorage.setItem('shopTab', 'vorrat'); location.hash = '#einkauf'; return render();
       case 'notify': await askNotify(); render(); break;
       case 'settings': openSettings(); break;
     }
@@ -2014,6 +2046,7 @@ function openSettings() {
       <span class="hint">${UI.hasRecovery === false ? '<span class="overdue">Es gibt noch keinen Code.</span> ' : ''}Damit könnt ihr ein Passwort zurücksetzen, auch wenn ihr es beide vergessen habt. Ein neuer Code ersetzt den alten.</span>
       <label class="field"><span>Dein Passwort zur Bestätigung</span><input type="password" id="ownPw2" autocomplete="current-password"></label>
       <button type="button" class="btn block" id="codeBtn">${UI.hasRecovery === false ? 'Code erstellen' : 'Neuen Code erstellen'}</button></div>
+    ${pantrySettingsCard()}
     ${aiSettingsCard()}
     ${catalogSettingsCard()}
     <div class="card stack" style="gap:10px"><b>Daten sichern &amp; übertragen</b>
@@ -2049,10 +2082,13 @@ function openSettings() {
   $('#importBtn').addEventListener('click', () => openImport());
   bindAiSettings();
   bindCatalogSettings();
+  $('#pShare')?.addEventListener('change', async (e) => {
+    try { S = await api('pantry_share', { on: e.target.checked }); toast(e.target.checked ? `${uname(other())} wird jetzt vor Doppelkäufen gewarnt` : 'Warnung für ' + uname(other()) + ' ist aus'); } catch (err) { toast(err.message); e.target.checked = !e.target.checked; }
+  });
 }
 
 /* ---------- Daten übernehmen: von einer anderen Familien-App oder aus einer Sicherungsdatei ---------- */
-const IMPORT_NAMES = { shopping: 'Einkäufe', tasks: 'Aufgaben', events: 'Termine & Geburtstage', reminders: 'Erinnerungen', blocks: 'Zeitblöcke', categories: 'Kategorien' };
+const IMPORT_NAMES = { shopping: 'Einkäufe', tasks: 'Aufgaben', events: 'Termine & Geburtstage', reminders: 'Erinnerungen', blocks: 'Zeitblöcke', categories: 'Kategorien', pantry: 'Vorrat' };
 function openImport() {
   const radio = (name, val, cur, label) => `<label><input type="radio" name="${name}" value="${val}" ${cur === val ? 'checked' : ''}><span>${label}</span></label>`;
   openSheet(`<form novalidate>
@@ -2128,7 +2164,7 @@ function openImport() {
   });
 }
 
-$('#fab').addEventListener('click', () => (route() === 'rezepte' ? openRecipeForm() : openForm(defaultType())));
+$('#fab').addEventListener('click', () => (route() === 'rezepte' ? openRecipeForm() : route() === 'einkauf' && UI.shopTab === 'vorrat' && pantryMine() ? openPantryForm() : openForm(defaultType())));
 
 /* ---------- Hinweise & Benachrichtigungen ---------- */
 function toast(msg) {
@@ -2185,6 +2221,7 @@ function checkDue() {
     if (t.status === 'erledigt' || !t.due_date || !(+t.assigned_to === me() || +t.assigned_to === 0)) continue;
     hits.push([at(t.due_date, t.due_time || '08:00'), 'Aufgabe fällig', t.title]);
   }
+  hits.push(...pantryDueHits(from, to, at));
   for (const [when, title, body] of hits) if (when > last && when <= now) notify(title, body);
 }
 
@@ -2366,6 +2403,346 @@ function openShared(text) {
     return true;
   });
   $('#asTask').addEventListener('click', () => openForm('aufgabe', null, { title: lines[0].slice(0, 200), note: text.slice(0, 500) }));
+}
+
+
+/* ---------- Vorrat (nur für eine Person sichtbar) mit Barcode-Scanner ---------- */
+const PLACES = ['Kühlschrank', 'Vorrat', 'Tiefkühl', 'Keller'];
+const pantryMine = () => +S.pantry_owner === me();
+const pantry = () => S.pantry || [];
+const stem = (w) => (w.length > 4 ? w.replace(/(en|n|s|e)$/, '') : w);
+const toks = (s) => String(s || '').toLowerCase().split(/[^a-zäöüß0-9]+/).filter((w) => w.length > 1).map(stem);
+/* Gleicher Artikel? „Haferflocken“ passt zu „Haferflocken zart“, aber „Milch“ nicht zu „Kokosmilch“ */
+function sameThing(a, b) {
+  const A = toks(a), B = toks(b);
+  if (!A.length || !B.length) return false;
+  const [sh, lg] = A.length <= B.length ? [A, B] : [B, A];
+  return sh.every((w) => lg.includes(w));
+}
+const haveList = () => (pantryMine() ? pantry().filter((x) => +x.qty > 0) : (S.pantry_have || []));
+const inStock = (name) => haveList().filter((x) => sameThing(name, x.name));
+const mhdSoon = (x) => +x.qty > 0 && x.mhd && diffDays(today(), x.mhd) <= 3;
+const mhdText = (d) => { const n = diffDays(today(), d); return n < 0 ? 'abgelaufen' : n === 0 ? 'heute' : n === 1 ? 'morgen' : n <= 14 ? `in ${n} Tagen` : fmt(d, { day: 'numeric', month: 'numeric', year: '2-digit' }); };
+const pThumb = (x, big = false) => `<span class="p-thumb ${big ? 'big' : ''} ${mhdSoon(x) ? 'warn' : ''}" aria-hidden="true">${x.image ? `<img src="${h(x.image)}" alt="" ${big ? "" : "loading=\"lazy\""} decoding="async" referrerpolicy="no-referrer">` : h((x.name || '?').charAt(0).toUpperCase())}</span>`;
+const LOCK_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true" class="lock"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+const SCAN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10 8v8M13 8v8M16 8v8"/></svg>';
+
+function shopSeg() {
+  if (!pantryMine()) return '';
+  const n = pantry().filter((x) => +x.qty > 0).length;
+  return `<div class="seg" role="group" aria-label="Bereich"><button data-act="shopTab" data-v="liste" aria-pressed="${UI.shopTab !== 'vorrat'}">Einkaufsliste</button><button data-act="shopTab" data-v="vorrat" aria-pressed="${UI.shopTab === 'vorrat'}">Vorrat${n ? ' · ' + n : ''}</button></div>`;
+}
+
+function viewPantry() {
+  const all = pantry();
+  const have = all.filter((x) => +x.qty > 0);
+  const soon = have.filter(mhdSoon).sort((a, b) => cmp(a.mhd, b.mhd));
+  const total = have.reduce((n, x) => n + +x.qty, 0);
+  return `
+  ${header('Vorrat', `${LOCK_SVG} nur für dich sichtbar · ${total} ${total === 1 ? 'Packung' : 'Packungen'}`)}
+  ${shopSeg()}
+  <div class="p-tools">
+    <label class="p-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="pSearch" type="search" placeholder="Im Vorrat suchen …" aria-label="Im Vorrat suchen" value="${h(UI.pQuery || '')}" autocomplete="off"></label>
+    <div class="rz-wrap" role="group" aria-label="Lagerort">${['Alle', ...PLACES].map((p) => `<button class="rz-chip ${(UI.pPlace || 'Alle') === p ? 'on' : ''}" data-act="pPlace" data-v="${h(p)}" aria-pressed="${(UI.pPlace || 'Alle') === p}">${h(p)}</button>`).join('')}</div>
+  </div>
+  ${soon.length ? `<div class="card p-soon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg><span><b>${soon.length === 1 ? '1 läuft bald ab' : `${soon.length} laufen bald ab`}:</b> ${soon.slice(0, 4).map((x) => `${h(x.name)} (${mhdText(x.mhd)})`).join(', ')}</span></div>` : ''}
+  <div id="pList">${pantryList()}</div>
+  <button class="scan-cta" data-act="scan">${SCAN_SVG}Scannen</button>`;
+}
+function pantryList() {
+  const q = (UI.pQuery || '').trim().toLowerCase();
+  const place = UI.pPlace || 'Alle';
+  const fits = (x) => (place === 'Alle' || x.place === place) && (!q || `${x.name} ${x.brand}`.toLowerCase().includes(q));
+  const items = pantry().filter(fits);
+  const have = items.filter((x) => +x.qty > 0), empty = items.filter((x) => +x.qty <= 0);
+  if (!pantry().length) return emptyState('basket', 'Noch nichts im Vorrat', 'Tippe auf „Scannen“ und halte die Kamera auf den Barcode einer Packung.');
+  return `${have.length ? `<div class="list">${have.map(pantryRow).join('')}</div>` : `<p class="muted" style="text-align:center;margin:20px 0">Nichts gefunden.</p>`}
+  ${empty.length ? `<div class="section-title">Aufgebraucht (${empty.length})</div><div class="list">${empty.map(pantryEmptyRow).join('')}</div>` : ''}`;
+}
+function pantryRow(x) {
+  const meta = [x.brand, x.place, x.size, x.mhd ? 'MHD ' + mhdText(x.mhd) : ''].filter(Boolean).join(' · ');
+  return `<div class="li p-row">
+    <button class="grow p-open" data-act="pOpen" data-id="${x.id}">${pThumb(x)}<span class="p-txt"><span class="name">${h(x.name)}</span><span class="meta ${mhdSoon(x) ? 'overdue' : ''}">${h(meta)}</span></span></button>
+    <span class="p-step"><button data-act="pq" data-id="${x.id}" data-v="-1" aria-label="${h(x.name)}: eins weniger">−</button><b>${+x.qty}</b><button data-act="pq" data-id="${x.id}" data-v="1" aria-label="${h(x.name)}: eins mehr">+</button></span>
+  </div>`;
+}
+function pantryEmptyRow(x) {
+  const listed = S.shopping.some((s) => !+s.done && sameThing(s.name, x.name));
+  return `<div class="li p-row empty">
+    <button class="grow p-open" data-act="pOpen" data-id="${x.id}">${pThumb(x)}<span class="p-txt"><span class="name">${h(x.name)}</span><span class="meta">${h([x.brand, x.place].filter(Boolean).join(' · '))}</span></span></button>
+    ${listed ? '<span class="rtag" style="background:var(--primary-bg);color:var(--primary)">auf der Liste</span>' : `<button class="btn sm" data-act="pToShop" data-id="${x.id}">Auf die Liste</button>`}
+    <button class="x" data-act="pDel" data-id="${x.id}" aria-label="${h(x.name)} aus dem Vorrat löschen">×</button>
+  </div>`;
+}
+
+async function pantryQty(id, d) {
+  const x = pantry().find((i) => +i.id === +id);
+  if (!x) return;
+  const q = Math.max(0, +x.qty + d);
+  await save('pantry', { id: x.id, qty: q });
+  if (q === 0) toast(`${x.name} ist aufgebraucht`);
+}
+async function pantryToShop(id) {
+  const x = pantry().find((i) => +i.id === +id);
+  if (!x) return;
+  if (await save('shopping', { name: x.name, category: CATEGORIES.includes(x.category) ? x.category : 'Vorrat', amount: '' })) toast(`${x.name} steht auf der Einkaufsliste`);
+}
+
+/* Produkt anlegen oder bearbeiten */
+function openPantryForm(item = null, draft = {}) {
+  const edit = !!item;
+  const d = { ...LOCAL_DEFAULTS.pantry, ...(item || {}), ...draft };
+  const ex = !edit && d.ean ? pantry().find((x) => x.ean === d.ean) : null;
+  const qty = edit ? +d.qty : (+draft.qty || 1);
+  const badge = draft.found === true ? '<span class="p-badge ok">✓ Produkt erkannt</span>'
+    : draft.found === false ? '<span class="p-badge">Unbekannter Barcode – bitte einmal eintragen, dann merkt sich die App das Produkt</span>'
+      : draft.found === 'offline' ? '<span class="p-badge">Ohne Internet: bitte Name eintragen</span>' : '';
+  if (sheet.open) closeSheetNow();
+  sheet.classList.remove('scan-mode');
+  openSheet(`<form novalidate class="p-form">
+    <div class="grip"></div>
+    <div class="sheet-head"><button type="button" data-close>Abbrechen</button><h2>${edit ? 'Im Vorrat' : 'Neu im Vorrat'}</h2><button type="submit" class="save">Speichern</button></div>
+    ${badge}
+    <div class="p-head">${pThumb(d, true)}<div class="stack" style="gap:8px;flex:1;min-width:0">
+      <label class="field"><span>Name</span><input name="name" value="${h(d.name)}" required maxlength="120" placeholder="z. B. Haferflocken"></label>
+      <div class="row"><label class="field"><span>Marke</span><input name="brand" value="${h(d.brand)}" maxlength="60"></label><label class="field" style="max-width:110px"><span>Größe</span><input name="size" value="${h(d.size)}" maxlength="30" placeholder="500 g"></label></div>
+    </div></div>
+    ${ex ? `<div class="card p-soon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg><span><b>Schon ${+ex.qty}× im Vorrat</b> (${h(ex.place)}${ex.mhd ? ', MHD ' + mhdText(ex.mhd) : ''}) – Speichern zählt dazu.</span></div>` : ''}
+    <div class="row-between"><b>${edit ? 'Anzahl' : 'Anzahl hinzufügen'}</b><span class="p-step big"><button type="button" data-q="-1" aria-label="eins weniger">−</button><b id="pQty">${qty}</b><button type="button" data-q="1" aria-label="eins mehr">+</button></span></div>
+    <div class="field"><span>Lagerort</span><div class="rz-wrap" role="radiogroup" aria-label="Lagerort">${PLACES.map((p) => `<label class="rz-chip check-chip"><input type="radio" name="place" value="${h(p)}" ${(ex ? ex.place : d.place) === p ? 'checked' : ''}>${h(p)}</label>`).join('')}</div></div>
+    <div class="row"><label class="field"><span>Haltbar bis (MHD)</span><input type="date" name="mhd" value="${h(d.mhd)}"></label>
+      <label class="field"><span>Abteilung (Einkaufsliste)</span><select name="category">${listOpts(CATEGORIES, CATEGORIES.includes(d.category) ? d.category : 'Vorrat')}</select></label></div>
+    <span class="hint" style="margin-top:-6px">MHD ist freiwillig – 3 Tage vorher erinnert dich die App.</span>
+    <label class="field"><span>Barcode (EAN)</span><div class="row"><input name="ean" value="${h(d.ean)}" inputmode="numeric" pattern="[0-9]*" maxlength="14" placeholder="optional" style="flex:1"><button type="button" class="btn" id="pLookup">Nachschlagen</button></div></label>
+    <input type="hidden" name="image" value="${h(d.image)}">
+    <p class="error" id="formErr" hidden></p>
+    ${edit ? `<div class="btns"><button type="button" class="btn" id="pShop">Auf die Einkaufsliste</button><button type="button" class="btn danger" id="pDelBtn">Löschen</button></div>` : ''}
+    ${draft.fromScan ? '<button type="button" class="btn block" id="pBackScan">Zurück zum Scanner</button>' : ''}
+  </form>`, async (fd) => {
+    const name = String(fd.get('name') || '').trim();
+    if (!name) { const e = $('#formErr'); e.textContent = 'Bitte einen Namen eingeben'; e.hidden = false; return false; }
+    const n = +$('#pQty').textContent;
+    const fields = { name, brand: fd.get('brand'), size: fd.get('size'), ean: String(fd.get('ean') || '').replace(/\D/g, ''), place: fd.get('place') || 'Vorrat', mhd: fd.get('mhd') || '', category: fd.get('category'), image: fd.get('image') || '' };
+    const same = !edit && (fields.ean ? pantry().find((x) => x.ean === fields.ean) : pantry().find((x) => x.name.toLowerCase() === name.toLowerCase() && x.place === fields.place));
+    let ok;
+    if (edit) ok = await save('pantry', { id: item.id, ...fields, qty: n });
+    else if (same) {
+      const mhd = [same.mhd, fields.mhd].filter(Boolean).sort()[0] || '';
+      ok = await save('pantry', { id: same.id, ...fields, mhd, qty: Math.max(0, +same.qty) + n });
+      if (ok) toast(`${name}: jetzt ${Math.max(0, +same.qty) + n}× im Vorrat`);
+    } else {
+      ok = await save('pantry', { ...fields, qty: n });
+      if (ok) toast(`${name} ist im Vorrat`);
+    }
+    if (!ok) return false;
+    if (draft.fromScan) { closeSheetNow(); openScanner(); return false; }
+    return true;
+  });
+  const qEl = $('#pQty');
+  $$('[data-q]', sheet).forEach((b) => b.addEventListener('click', () => { qEl.textContent = Math.max(edit ? 0 : 1, +qEl.textContent + +b.dataset.q); }));
+  $('#pLookup').addEventListener('click', async () => {
+    const code = $('[name=ean]', sheet).value.replace(/\D/g, '');
+    if (code.length < 8) return toast('Bitte die Nummer unter dem Barcode eintippen (8 oder 13 Ziffern)');
+    const r = await lookupEan(code);
+    if (!r.product) return toast(r.offline ? 'Keine Verbindung zur Produktdatenbank' : 'Barcode nicht gefunden – bitte selbst eintragen');
+    const p = r.product;
+    $('[name=name]', sheet).value = p.name; $('[name=brand]', sheet).value = p.brand || ''; $('[name=size]', sheet).value = p.size || '';
+    $('[name=image]', sheet).value = p.image || ''; $('[name=category]', sheet).value = CATEGORIES.includes(p.category) ? p.category : 'Vorrat';
+    $('.p-head .p-thumb', sheet).outerHTML = pThumb(p, true);
+    toast('Produkt gefunden');
+  });
+  $('#pShop')?.addEventListener('click', async () => { await pantryToShop(item.id); sheet.close(); });
+  $('#pDelBtn')?.addEventListener('click', async () => { if (confirm(`${item.name} aus dem Vorrat löschen?`)) { await del('pantry', item.id); sheet.close(); } });
+  $('#pBackScan')?.addEventListener('click', () => { closeSheetNow(); openScanner(); });
+  if (!d.name) setTimeout(() => $('[name=name]', sheet)?.focus(), 60);
+}
+
+async function lookupEan(code) {
+  try { return await api('ean&code=' + encodeURIComponent(code)); } catch (e) { return { product: null, offline: true }; }
+}
+
+/* EAN-8 / EAN-13 / UPC-A Prüfziffer – verhindert Fehllesungen */
+function eanValid(c) {
+  if (!/^\d+$/.test(c) || ![8, 12, 13, 14].includes(c.length)) return false;
+  const d = c.split('').map(Number), check = d.pop();
+  const sum = d.reverse().reduce((s, n, i) => s + n * (i % 2 ? 1 : 3), 0);
+  return (10 - (sum % 10)) % 10 === check;
+}
+let DETECTOR = null;
+function loadScript(src) {
+  return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = () => rej(new Error('Scanner konnte nicht geladen werden')); document.head.append(el); });
+}
+async function getDetector() {
+  if (DETECTOR) return DETECTOR;
+  const F = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
+  if ('BarcodeDetector' in window) {
+    try {
+      const ok = await window.BarcodeDetector.getSupportedFormats();
+      if (ok.includes('ean_13')) return (DETECTOR = new window.BarcodeDetector({ formats: F.filter((f) => ok.includes(f)) }));
+    } catch (e) { /* eingebauter Scanner nicht nutzbar */ }
+  }
+  // iPhone & Co.: Scanner-Bibliothek von eurem eigenen Server
+  if (!window.BarcodeDetectionAPI) await loadScript('lib/barcode-detector.js?v=1');
+  const A = window.BarcodeDetectionAPI;
+  const wasm = new URL('lib/zxing_reader.wasm', location.href).href;
+  await A.prepareZXingModule({ overrides: { locateFile: (path, prefix) => (path.endsWith('.wasm') ? wasm : prefix + path) }, fireImmediately: true });
+  return (DETECTOR = new A.BarcodeDetector({ formats: F }));
+}
+
+const SCAN = { stream: null, timer: 0, busy: false, lastCode: '', seenAt: 0, sess: 0 };
+function stopScan() {
+  clearTimeout(SCAN.timer); SCAN.timer = 0;
+  if (SCAN.stream) { SCAN.stream.getTracks().forEach((t) => t.stop()); SCAN.stream = null; }
+}
+function openScanner() {
+  UI.scanMode = UI.scanMode || 'in';
+  if (sheet.open) closeSheetNow();
+  sheet.classList.add('scan-mode');
+  const sess = ++SCAN.sess;
+  openSheet(`<div class="scan">
+    <div class="scan-top"><button type="button" class="scan-round" data-close aria-label="Scanner schließen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button><b>Barcode scannen</b><button type="button" class="scan-round" id="torchBtn" aria-pressed="false" aria-label="Taschenlampe" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8l-2 6v12a2 2 0 0 1-4 0V8z"/></svg></button></div>
+    <div class="seg scan-seg" role="group" aria-label="Modus"><button type="button" data-mode="in" aria-pressed="${UI.scanMode === 'in'}">Einlagern</button><button type="button" data-mode="out" aria-pressed="${UI.scanMode === 'out'}">Verbrauchen</button></div>
+    <p class="scan-hint" id="scanHint"></p>
+    <div class="scan-view"><video id="scanVideo" playsinline muted autoplay></video><div class="scan-frame"><i></i></div></div>
+    <p class="scan-msg" id="scanMsg" role="status">Kamera startet …</p>
+    <div class="scan-last" id="scanLast" hidden></div>
+    <button type="button" class="btn block scan-manual" id="scanManual">Ohne Barcode / Nummer eintippen</button>
+  </div>`);
+  // Das „close“-Ereignis kommt verspätet: ist das Blatt schon wieder offen, gehört es zu einem früheren Fenster
+  const onClose = () => {
+    if (sheet.open) return;
+    sheet.removeEventListener('close', onClose);
+    if (SCAN.sess === sess) stopScan();
+    sheet.classList.remove('scan-mode');
+  };
+  sheet.addEventListener('close', onClose);
+  const hint = () => { $('#scanHint').textContent = UI.scanMode === 'in' ? 'Jeder Scan legt 1 Packung in den Vorrat. Gleiche Packung nochmal? Kurz aus dem Bild nehmen und wieder hinhalten.' : 'Jeder Scan nimmt 1 Packung aus dem Vorrat – z. B. beim Kochen.'; };
+  hint();
+  $$('[data-mode]', sheet).forEach((b) => b.addEventListener('click', () => {
+    UI.scanMode = b.dataset.mode;
+    $$('[data-mode]', sheet).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    hint();
+  }));
+  $('#scanManual').addEventListener('click', () => { stopScan(); openPantryForm(null, { fromScan: true }); });
+  startCamera(sess);
+}
+async function startCamera(sess) {
+  const msg = (t) => { const m = $('#scanMsg'); if (m && SCAN.sess === sess) m.textContent = t; };
+  if (!navigator.mediaDevices?.getUserMedia) return msg('Dieser Browser erlaubt keinen Kamera-Zugriff (nur über https://). Tippe unten auf „Nummer eintippen“.');
+  let det;
+  try {
+    [SCAN.stream, det] = await Promise.all([
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }),
+      getDetector(),
+    ]);
+  } catch (e) {
+    stopScan();
+    return msg(e.name === 'NotAllowedError' ? 'Kein Zugriff auf die Kamera. Bitte in den Browser-Einstellungen für diese Seite die Kamera erlauben.' : e.name === 'NotFoundError' ? 'Keine Kamera gefunden.' : 'Kamera oder Scanner startet nicht: ' + e.message);
+  }
+  if (SCAN.sess !== sess || !sheet.open) return stopScan();
+  const video = $('#scanVideo');
+  video.srcObject = SCAN.stream;
+  try { await video.play(); } catch (e) { /* startet beim nächsten Bild */ }
+  msg('Barcode in den Rahmen halten');
+  const track = SCAN.stream.getVideoTracks()[0];
+  if (track?.getCapabilities?.().torch) {
+    const tb = $('#torchBtn');
+    tb.hidden = false;
+    tb.addEventListener('click', async () => {
+      const on = tb.getAttribute('aria-pressed') !== 'true';
+      try { await track.applyConstraints({ advanced: [{ torch: on }] }); tb.setAttribute('aria-pressed', String(on)); } catch (e) { toast('Taschenlampe geht hier nicht'); }
+    });
+  }
+  const tick = async () => {
+    if (SCAN.sess !== sess || !SCAN.stream) return;
+    if (!SCAN.busy && video.readyState >= 2) {
+      try {
+        const codes = await det.detect(video);
+        const c = codes.map((x) => String(x.rawValue || '').trim()).find(eanValid);
+        // Dieselbe Packung zählt erst wieder, wenn sie kurz aus dem Bild war
+        const again = c && c === SCAN.lastCode && Date.now() - SCAN.seenAt < 1200;
+        if (c) SCAN.seenAt = Date.now();
+        if (c && !again) {
+          SCAN.lastCode = c;
+          SCAN.busy = true;
+          try { await onScan(c, sess); } finally { SCAN.busy = false; SCAN.seenAt = Date.now(); }
+        }
+      } catch (e) { /* einzelnes Bild nicht lesbar */ }
+    }
+    if (SCAN.sess === sess && SCAN.stream) SCAN.timer = setTimeout(tick, 160);
+  };
+  tick();
+}
+function scanFeedback(ok = true) {
+  try { navigator.vibrate?.(ok ? 60 : [40, 60, 40]); } catch (e) { /* */ }
+  const f = $('.scan-frame');
+  if (f) { f.classList.remove('hit', 'miss'); void f.offsetWidth; f.classList.add(ok ? 'hit' : 'miss'); }
+}
+function showLast(html) {
+  const el = $('#scanLast');
+  if (!el) return;
+  el.innerHTML = html; el.hidden = false;
+  el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
+}
+async function onScan(code, sess) {
+  const ex = pantry().find((x) => x.ean === code);
+  if (UI.scanMode === 'out') {
+    if (!ex || +ex.qty <= 0) { scanFeedback(false); showLast(`<span class="ico-miss">!</span><span class="grow"><b>${ex ? h(ex.name) + ' ist schon aufgebraucht' : 'Nicht im Vorrat'}</b><small>${ex ? '' : 'Barcode ' + code}</small></span>`); return; }
+    const q = +ex.qty - 1;
+    scanFeedback();
+    await save('pantry', { id: ex.id, qty: q });
+    showLast(`${pThumb(ex)}<span class="grow"><b>${h(ex.name)}</b><small>${q ? `Noch ${q}× im Vorrat` : 'Aufgebraucht'}</small></span>${q ? `<button type="button" class="link" data-undo="${ex.id}:${q + 1}">Rückgängig</button>` : `<button type="button" class="link" data-toshop="${ex.id}">Auf die Liste</button>`}`);
+    bindLast();
+    return;
+  }
+  if (ex) {
+    const q = Math.max(0, +ex.qty) + 1;
+    scanFeedback();
+    await save('pantry', { id: ex.id, qty: q });
+    showLast(`${pThumb(ex)}<span class="grow"><b>${h(ex.name)}</b><small>Jetzt ${q}× im Vorrat</small></span><button type="button" class="link" data-undo="${ex.id}:${q - 1}">Rückgängig</button>`);
+    bindLast();
+    return;
+  }
+  // Neues Produkt: nachschlagen und Formular zeigen
+  scanFeedback();
+  const m = $('#scanMsg'); if (m) m.textContent = 'Suche Produkt …';
+  const r = await lookupEan(code);
+  if (SCAN.sess !== sess || !sheet.open) return;
+  stopScan();
+  openPantryForm(null, { ...(r.product || {}), ean: code, fromScan: true, found: r.product ? true : r.offline ? 'offline' : false });
+}
+function bindLast() {
+  const el = $('#scanLast');
+  el.onclick = async (ev) => {
+    const u = ev.target.closest('[data-undo]'), t = ev.target.closest('[data-toshop]');
+    if (u) { const [id, q] = u.dataset.undo.split(':'); await save('pantry', { id: +id, qty: +q }); el.hidden = true; toast('Rückgängig gemacht'); }
+    if (t) { await pantryToShop(+t.dataset.toshop); el.hidden = true; }
+  };
+}
+
+/* Warnung beim Eintragen auf die Einkaufsliste */
+function shopWarnHtml(name, hits) {
+  const mine = pantryMine();
+  return `<div class="card p-warn" role="alert">
+    <div class="p-warn-top"><span class="p-warn-ico" aria-hidden="true">📦</span><div><b>Hast du schon: ${hits.map((x) => `${+x.qty}× ${h(x.name)}`).join(', ')}</b>
+    <div class="meta">${mine ? hits.map((x) => [x.place, x.mhd ? 'MHD ' + mhdText(x.mhd) : ''].filter(Boolean).join(' · ')).join(' / ') : 'Laut Vorrat von ' + h(uname(S.pantry_owner))}</div></div></div>
+    <div class="btns"><button type="button" class="btn" data-warn="no">Nicht kaufen</button><button type="button" class="btn warn" data-warn="yes">Trotzdem hinzufügen</button></div>
+  </div>`;
+}
+
+/* Ablaufende Lebensmittel melden (nur beim Besitzer des Vorrats) */
+function pantryDueHits(from, to, at) {
+  if (!S || !pantryMine()) return [];
+  return pantry().filter((x) => +x.qty > 0 && x.mhd).map((x) => {
+    const d = addDays(x.mhd, -3);
+    return d >= from && d <= to ? [at(d, '09:00'), 'Vorrat', `${x.name} läuft ${relDay(x.mhd)} ab (${fmtShort(x.mhd)})`] : null;
+  }).filter(Boolean);
+}
+function pantrySettingsCard() {
+  if (!pantryMine()) return '';
+  return `<div class="card stack" style="gap:10px"><b>Vorrat</b>
+    <span class="hint">Den Vorrat siehst nur du. Auf Wunsch bekommt ${h(uname(other()))} trotzdem eine Warnung, wenn sie etwas auf die Einkaufsliste setzt, das schon da ist – sie sieht dabei nur Name und Anzahl dieses einen Artikels, nicht den ganzen Vorrat.</span>
+    <label class="li" style="padding:0;border:0"><input type="checkbox" class="check" id="pShare" ${S.pantry_share ? 'checked' : ''}><span class="grow">${h(uname(other()))} vor Doppelkäufen warnen</span></label></div>`;
 }
 
 setupSW();

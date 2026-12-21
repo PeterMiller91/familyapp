@@ -1,0 +1,5 @@
+Barcode-Scanner (für Browser ohne eingebaute Barcode-Erkennung, z. B. Safari auf dem iPhone)
+
+barcode-detector 3.2.6 – https://github.com/Sec-ant/barcode-detector – MIT-Lizenz
+zxing-wasm 3.1.9 – https://github.com/Sec-ant/zxing-wasm – MIT-Lizenz
+zxing-cpp – https://github.com/zxing-cpp/zxing-cpp – Apache-2.0-Lizenz
