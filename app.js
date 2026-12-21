@@ -1224,6 +1224,7 @@ function viewShopping() {
       <select name="amount" aria-label="Menge" style="width:110px">${listOpts(AMOUNTS, '')}</select>
     </div>
   </form>
+  ${(() => { const n = open.filter((x) => inStock(x.name).length).length; return n ? `<div class="card p-soon"><span class="p-warn-ico" aria-hidden="true">📦</span><span><b>${n === 1 ? '1 Artikel auf der Liste ist' : `${n} Artikel auf der Liste sind`} noch im Vorrat</b> – markiert mit „im Vorrat“. Vor dem Kaufen prüfen.</span></div>` : ''; })()}
   ${groups.length ? '' : emptyState('basket', 'Alles eingekauft!', 'Neue Artikel oben eintragen.')}
   ${groups.map(([c, items]) => `
     <div class="section-title">${h(c)}</div>
@@ -1234,10 +1235,12 @@ function viewShopping() {
     ${done.length > 30 + (UI.moreDone || 0) ? `<button class="btn block" style="margin-top:10px" data-act="moreDone">Weitere anzeigen (${done.length - 30 - (UI.moreDone || 0)})</button>` : ''}` : ''}`;
 }
 function shopRow(s) {
-  return `<div class="li ${+s.done ? 'done' : ''}">
+  const have = +s.done ? [] : inStock(s.name);
+  const stock = have.length ? `<span class="rtag stock" title="Im Vorrat: ${h(have.map((x) => `${+x.qty}× ${x.name}`).join(', '))}">${have.reduce((n, x) => n + +x.qty, 0)}× im Vorrat</span>` : '';
+  return `<div class="li ${+s.done ? 'done' : ''} ${have.length ? 'instock' : ''}">
     <input type="checkbox" class="check" data-shop="${s.id}" ${+s.done ? 'checked' : ''} aria-label="${h(s.name)} abhaken">
     <button class="grow" data-open="shopping:${s.id}" style="border:0;background:none;text-align:left;display:flex;gap:10px;align-items:center">
-      <span class="name" style="flex:1">${h(s.name)}</span>${s.recipe ? `<span class="rtag" title="für ${h(s.recipe)}">${h(s.recipe)}</span>` : ''}<span class="amount">${h(s.amount)}</span>${avatar(s.created_by)}
+      <span class="name" style="flex:1">${h(s.name)}</span>${stock}${s.recipe ? `<span class="rtag" title="für ${h(s.recipe)}">${h(s.recipe)}</span>` : ''}<span class="amount">${h(s.amount)}</span>${avatar(s.created_by)}
     </button>
     <button class="x" data-del="shopping:${s.id}" aria-label="${h(s.name)} löschen">×</button>
   </div>`;
@@ -1810,12 +1813,28 @@ function openForm(type, item = null, draft = null) {
     <div class="sheet-head"><button type="button" data-close>Abbrechen</button><h2>${edit ? titles[type] + ' bearbeiten' : 'Neuer Eintrag'}</h2><button type="submit" class="save">Speichern</button></div>
     ${typeSelect}
     <div id="fields">${formFields(type, data, d)}</div>
+    <div id="formWarn"></div>
     <p class="error" id="formErr" hidden></p>
     ${edit ? `<button type="button" class="btn danger block" id="delBtn">Löschen</button>` : ''}
   </form>`, async (fd) => {
     const t = edit ? type : fd.get('_type');
     const res = collect(t, fd);
     if (res.error) { const e = $('#formErr'); e.textContent = res.error; e.hidden = false; return false; }
+    // Neuer Artikel für die Einkaufsliste: erst im Vorrat nachsehen
+    const hits = !edit && res.table === 'shopping' && !UI.forceShop ? inStock(res.item.name) : [];
+    UI.forceShop = false;
+    if (hits.length) {
+      const w = $('#formWarn');
+      w.innerHTML = shopWarnHtml(res.item.name, hits);
+      w.onclick = (e) => {
+        const b = e.target.closest('[data-warn]');
+        if (!b) return;
+        if (b.dataset.warn === 'no') { sheet.close(); toast('Gut – nicht auf die Liste gesetzt'); return; }
+        UI.forceShop = true; $('form', sheet).requestSubmit();
+      };
+      w.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      return false;
+    }
     if (edit) res.item.id = item.id;
     const ok = await save(res.table, res.item);
     const to = res.table === 'tasks' ? res.item.assigned_to : res.table === 'blocks' && res.item.kind === 'task' ? res.item.owner : 0;
@@ -2390,8 +2409,8 @@ function openShared(text) {
   openSheet(`<form novalidate>
     <div class="grip"></div>
     <div class="sheet-head"><button type="button" data-close>Abbrechen</button><h2>Geteilt</h2><button type="submit" class="save">Hinzufügen</button></div>
-    <p class="hint" style="margin:0 0 10px">${lines.length} Zeilen – welche sollen auf die Einkaufsliste?</p>
-    <div class="list">${lines.map((l, i) => `<label class="li"><input type="checkbox" class="check" name="l${i}" checked><span class="grow name">${h(l)}</span></label>`).join('')}</div>
+    <p class="hint" style="margin:0 0 10px">${lines.length} Zeilen – welche sollen auf die Einkaufsliste?${lines.some((l) => inStock(l).length) ? ' Was noch im Vorrat ist, ist schon abgewählt.' : ''}</p>
+    <div class="list">${lines.map((l, i) => { const have = inStock(l).length; return `<label class="li"><input type="checkbox" class="check" name="l${i}" ${have ? '' : 'checked'}><span class="grow name">${h(l)}</span>${have ? '<span class="rtag stock">im Vorrat</span>' : ''}</label>`; }).join('')}</div>
     <button type="button" class="btn block" style="margin-top:12px" id="asTask">Stattdessen als eine Aufgabe</button>
   </form>`, async (fd) => {
     const pick = lines.filter((_, i) => fd.get('l' + i));

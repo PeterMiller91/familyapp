@@ -698,3 +698,7 @@ input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible
 .ico-miss { flex: none; width: 40px; height: 40px; border-radius: 12px; background: #FEE2E2; color: #B91C1C; display: flex; align-items: center; justify-content: center; font-weight: 800; }
 .scan-manual { margin-top: auto; background: rgba(255,255,255,.08); color: #fff; border-color: rgba(255,255,255,.35); min-height: 52px; }
 @media (prefers-reduced-motion: reduce) { .scan-frame i { animation: none; top: 50%; } }
+
+/* Einkaufsliste: Artikel, die noch im Vorrat sind */
+.rtag.stock { background: #FEF3C7; color: #92400E; max-width: none; }
+.li.instock { background: linear-gradient(90deg, rgba(245,158,11,.10), transparent 60%); }
