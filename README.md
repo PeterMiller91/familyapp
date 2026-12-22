@@ -77,6 +77,22 @@ Unter **Einkauf → Vorrat** (nur für die Person, die bei der Einrichtung als E
   (MIT/Apache-2.0, siehe `lib/LIZENZEN.txt`). Die Kamera braucht HTTPS.
 - Der Server fragt Open Food Facts direkt ab (ausgehende HTTPS-Verbindung zu `world.openfoodfacts.org`).
 
+## Familienbudget aus der Konto-CSV
+
+**Start → Familienbudget** (nur für dieselbe Person wie der Vorrat, auch auf dem Server gesperrt):
+
+1. Im Online-Banking die Umsätze des Gemeinschaftskontos als **CSV** herunterladen (bei der ING:
+   Umsätze → Export → CSV).
+2. In der App **CSV vom Gemeinschaftskonto einlesen**. Trennzeichen, Zeichensatz und Spalten werden
+   erkannt und lassen sich ändern; die Zuordnung merkt sich die App je Bank. Schon eingelesene
+   Buchungen werden übersprungen, Zeiträume dürfen sich also überlappen.
+3. Unbekannte Händler einmal zuordnen. Mit „merken“ passiert das künftig automatisch.
+   „Zählt nicht mit“ ist für Umbuchungen zwischen eigenen Konten.
+4. Unter **Budgets planen** den Monatsbetrag je Kategorie festlegen. Der Monat läuft ab dem 1.
+
+Kontonummern werden vor dem Speichern entfernt. Die Buchungen liegen nur in eurer Datenbank, gehen
+nicht an die KI und stehen in der Sicherung nur, wenn die berechtigte Person sie herunterlädt.
+
 ## Als App nutzen (PWA)
 
 Die Familien-App ist eine **Progressive Web App**: Sie wird wie eine echte App installiert,

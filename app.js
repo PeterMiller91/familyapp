@@ -522,8 +522,8 @@ function render() {
   const r = route();
   if (UI.sel && (r !== 'kalender' || UI.calMode !== 'tag')) UI.sel = null;
   if (render.last !== r) UI.moreDone = 0;
-  $$('#tabs a').forEach((a) => { if (a.dataset.tab === r) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-  const views = { start: viewStart, einkauf: viewShopping, kalender: viewCalendar, aufgaben: viewTasks, rezepte: viewRecipes, erinnerungen: viewReminders };
+  $$('#tabs a').forEach((a) => { if (a.dataset.tab === r || (r === 'budget' && a.dataset.tab === 'start')) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  const views = { start: viewStart, einkauf: viewShopping, kalender: viewCalendar, aufgaben: viewTasks, rezepte: viewRecipes, erinnerungen: viewReminders, ...(budgetMine() ? { budget: viewBudget } : {}) };
   const scroll = window.scrollY;
   const keepScroll = render.last === r;
   const app = $('#app');
@@ -607,6 +607,7 @@ function viewStart() {
       <a href="#aufgaben" class="card stat"><span class="bubble" style="background:#EDE9FE;color:#6D28D9"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg></span><div class="big">${myOpen.length}</div><div class="muted" style="font-size:13px">Aufgaben für mich${overdue.length ? ` · <span class="overdue">${overdue.length} überfällig</span>` : ''}</div></a>
     </div>
 
+    ${budgetCard()}
     ${bdays.map(({ e, n, d }) => `
     <a href="#erinnerungen" class="card" style="display:flex;gap:12px;align-items:center">
       <span class="ico" style="background:var(--bdbg);color:var(--bd)">${giftSvg}</span>
@@ -1602,7 +1603,8 @@ function bindView(r) {
     tl.scrollTop = UI.sel ? Math.max(0, UI.sel.start / 60 * 48 - 96) : UI.calDate === today() ? Math.max(0, nowM / 60 * 48 - 96) : 7 * 48;
     if (UI.sel) bindSelection(tl);
   }
-  $('#fab').hidden = !!(UI.sel && r === 'kalender') || (r === 'rezepte' && (UI.rzView === 'detail' || UI.rzView === 'swipe'));
+  if (r === 'budget' && budgetMine()) bindBudget();
+  $('#fab').hidden = (r === 'budget' && budgetMine()) || !!(UI.sel && r === 'kalender') || (r === 'rezepte' && (UI.rzView === 'detail' || UI.rzView === 'swipe'));
   app.onclick = async (ev) => {
     const b = ev.target.closest('[data-rz],[data-act],[data-open],[data-del],[data-filter],[data-cmode],[data-listfilter],[data-calmode],[data-calnav],[data-day],[data-gotoday]');
     if (!b) return;
@@ -1659,6 +1661,7 @@ function bindView(r) {
       case 'pToShop': return pantryToShop(+ds.id);
       case 'pDel': { const x = pantry().find((i) => +i.id === +ds.id); if (x && confirm(`${x.name} aus dem Vorrat löschen?`)) del('pantry', x.id); break; }
       case 'scan': return openScanner();
+      case 'bd': return budgetAction(ds.v, ds.id);
       case 'pantry': UI.shopTab = 'vorrat'; localStorage.setItem('shopTab', 'vorrat'); location.hash = '#einkauf'; return render();
       case 'notify': await askNotify(); render(); break;
       case 'settings': openSettings(); break;
@@ -1667,6 +1670,7 @@ function bindView(r) {
   app.onkeydown = (ev) => { if (ev.key === 'Enter' && ev.target.matches('[role=button][data-open]')) ev.target.click(); };
   app.onchange = async (ev) => {
     const el = ev.target;
+    if (el.matches('[data-bdfile],[data-bdrem],[data-bdcol]')) return budgetInput(el);
     if (el.dataset.shop) {
       const row = el.closest('.li');
       row.classList.toggle('done', el.checked);
@@ -2107,7 +2111,7 @@ function openSettings() {
 }
 
 /* ---------- Daten übernehmen: von einer anderen Familien-App oder aus einer Sicherungsdatei ---------- */
-const IMPORT_NAMES = { shopping: 'Einkäufe', tasks: 'Aufgaben', events: 'Termine & Geburtstage', reminders: 'Erinnerungen', blocks: 'Zeitblöcke', categories: 'Kategorien', pantry: 'Vorrat' };
+const IMPORT_NAMES = { shopping: 'Einkäufe', tasks: 'Aufgaben', events: 'Termine & Geburtstage', reminders: 'Erinnerungen', blocks: 'Zeitblöcke', categories: 'Kategorien', pantry: 'Vorrat', budget: 'Buchungen' };
 function openImport() {
   const radio = (name, val, cur, label) => `<label><input type="radio" name="${name}" value="${val}" ${cur === val ? 'checked' : ''}><span>${label}</span></label>`;
   openSheet(`<form novalidate>
@@ -2763,6 +2767,306 @@ function pantrySettingsCard() {
     <span class="hint">Den Vorrat siehst nur du. Auf Wunsch bekommt ${h(uname(other()))} trotzdem eine Warnung, wenn sie etwas auf die Einkaufsliste setzt, das schon da ist – sie sieht dabei nur Name und Anzahl dieses einen Artikels, nicht den ganzen Vorrat.</span>
     <label class="li" style="padding:0;border:0"><input type="checkbox" class="check" id="pShare" ${S.pantry_share ? 'checked' : ''}><span class="grow">${h(uname(other()))} vor Doppelkäufen warnen</span></label></div>`;
 }
+
+/* ---------- Familienbudget aus der Konto-CSV (nur für eine Person sichtbar) ----------
+   Buchungen kommen getrennt vom übrigen Stand und werden nicht auf dem Gerät gespeichert. */
+const BG = { data: null, month: '', loading: false, error: '', imp: null, plan: null, skip: new Set(), pick: null, sub: '' };
+const budgetMine = () => pantryMine();
+const eur = (c, d = 2) => (c / 100).toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d }) + ' €';
+const eurR = (c) => eur(c, c % 100 ? 2 : 0);
+const bdSub = () => location.hash.slice(1).split('/').slice(1).map(decodeURIComponent);
+const monthName = (m) => fmt(m + '-01', { month: 'long', year: 'numeric' });
+const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); return new Date(Date.UTC(y, mo - 1 + n, 1)).toISOString().slice(0, 7); };
+const bdCatName = (id) => (id === 'in' ? 'Einnahmen' : id === 'x' ? 'Zählt nicht mit' : id === '' ? 'Ohne Kategorie' : BG.data.cats.find((c) => c.id === id)?.name || '?');
+/* Ausgaben sind in den Buchungen negativ; Erstattungen verringern die Ausgabe einer Kategorie */
+const bdSpent = (id) => -(+BG.data.sums[id] || 0);
+
+async function loadBudget(month = BG.month) {
+  if (BG.loading) return;
+  BG.loading = true; BG.error = '';
+  try { setBudget(await api('budget&month=' + encodeURIComponent(month || today().slice(0, 7)))); }
+  catch (e) { BG.error = e.offline ? 'Das Budget braucht Internet.' : e.message; }
+  BG.loading = false;
+  if (S && route() === 'budget') render();
+}
+function setBudget(d) { BG.data = d; BG.month = d.month; }
+async function budgetPost(action, body) {
+  try { const d = await api(action, { month: BG.month, ...body }); setBudget(d); return d; } catch (e) { toast(e.message); return null; }
+}
+
+/* CSV lesen: Trennzeichen, Zeichensatz und Kopfzeile sind bei jeder Bank anders */
+function decodeCsv(buf) {
+  const b = new Uint8Array(buf);
+  if (b[0] === 0xFF && b[1] === 0xFE) return new TextDecoder('utf-16le').decode(buf);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (e) { return new TextDecoder('windows-1252').decode(buf); }
+}
+function parseCsv(text, sep) {
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"' && !cell.trim()) { q = true; cell = ''; }
+    else if (c === sep) { row.push(cell.trim()); cell = ''; }
+    else if (c === '\n') { row.push(cell.trim()); rows.push(row); row = []; cell = ''; }
+    else if (c !== '\r') cell += c;
+  }
+  if (cell || row.length) { row.push(cell.trim()); rows.push(row); }
+  return rows;
+}
+function csvDate(v) {
+  let m = /^(\d{1,2})[./](\d{1,2})[./](\d{4}|\d{2})\b/.exec(v || '');
+  let y, mo, d;
+  if (m) [d, mo, y] = [m[1], m[2], m[3].length === 2 ? '20' + m[3] : m[3]];
+  else if ((m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || ''))) [y, mo, d] = [m[1], m[2], m[3]];
+  else return '';
+  return +mo >= 1 && +mo <= 12 && +d >= 1 && +d <= 31 ? `${y}-${pad(+mo)}-${pad(+d)}` : '';
+}
+/* „-1.234,56“, „1,234.56“, „12,50-“, „34,90 €“ → Cent */
+function csvCents(v) {
+  let t = String(v || '').replace(/[−–]/g, '-').replace(/[^\d.,+-]/g, '');
+  if (!/\d/.test(t)) return null;
+  const neg = t.includes('-');
+  t = t.replace(/[+-]/g, '');
+  const i = Math.max(t.lastIndexOf(','), t.lastIndexOf('.'));
+  const dec = i >= 0 && t.length - i - 1 <= 2 ? t.slice(i + 1) : '';
+  const int = (dec || i === t.length - 1 ? t.slice(0, i) : t).replace(/[.,]/g, '');
+  const n = (+int || 0) * 100 + (dec ? +dec.padEnd(2, '0') : 0);
+  return neg ? -n : n;
+}
+const CSV_FIELDS = [['date', 'Datum'], ['who', 'Empfänger'], ['payer', 'Zahler (bei Eingängen)'], ['text', 'Verwendungszweck'], ['amount', 'Betrag'], ['credit', 'Haben (falls getrennt)'], ['sign', 'Soll/Haben-Kennung']];
+function guessCols(head) {
+  const H = head.map((x) => x.toLowerCase().replace(/\s+/g, ' ').trim());
+  const find = (...res) => { for (const re of res) { const i = H.findIndex((x) => re.test(x) && !/iban|bic|konto|saldo|w(ä|ae)hrung|gl(ä|ae)ubiger|referenz$/.test(x)); if (i >= 0) return i; } return -1; };
+  const m = {
+    date: find(/^buchungs(tag|datum)/, /^(buchung|datum|booking date|date)$/, /datum|date/, /^valuta|^wertstellung/),
+    who: find(/name zahlungsbeteiligter/, /empf(ä|ae)nger/, /beg(ü|ue)nstigt/, /auftraggeber|partner name|payee|counterparty|merchant|^name$/, /zahlungspflichtig/),
+    payer: -1,
+    text: find(/^verwendungszweck/, /verwendungszweck|payment reference|^zweck/, /buchungstext|beschreibung|description/),
+    amount: find(/^betrag/, /^umsatz($| in| \()/, /^amount/, /^soll/),
+    credit: -1, sign: find(/^(soll\/haben|s\/h|soll-haben)/),
+  };
+  const payer = find(/^zahlungspflichtig/);
+  if (payer >= 0 && payer !== m.who) m.payer = payer;
+  if (m.amount >= 0 && /^soll/.test(H[m.amount]) && m.amount !== m.sign) m.credit = find(/^haben/);
+  if (m.amount === m.sign) m.amount = -1;
+  return m;
+}
+function readCsv(name, text) {
+  text = text.replace(/^\uFEFF/, '');
+  let best = null;
+  for (const sep of [';', ',', '\t']) {
+    const rows = parseCsv(text, sep);
+    for (let i = 0; i < Math.min(rows.length, 40); i++) {
+      if (rows[i].length < 3) continue;
+      const g = guessCols(rows[i]);
+      const score = (g.date >= 0) * 2 + (g.amount >= 0) * 2 + (g.who >= 0) + (g.text >= 0);
+      // Erst die Zeile darunter zeigt, ob das wirklich die Kopfzeile ist
+      const data = score >= 2 && rows.slice(i + 1, i + 6).some((r) => r.some(csvDate));
+      if (data && (!best || score > best.score)) best = { score, i, rows, map: g };
+    }
+  }
+  if (!best) return null;
+  const head = best.rows[best.i];
+  const sig = head.join('|').toLowerCase().split('').reduce((x, c) => (Math.imul(x, 31) + c.charCodeAt(0)) >>> 0, 7).toString(36) + '-' + head.length;
+  const known = BG.data?.maps?.[sig];
+  return { name, head, body: best.rows.slice(best.i + 1), sig, map: known ? { ...best.map, ...known } : best.map };
+}
+const stripIban = (t) => t.replace(/\bDE\d{2}(?: ?\d{4}){4} ?\d{2}\b/gi, '').replace(/\b[A-Z]{2}\d{2}(?=[A-Z0-9]*\d{6})[A-Z0-9]{11,30}\b/g, '').replace(/\s+/g, ' ').trim();
+function csvRows(imp) {
+  const m = imp.map, at = (r, i) => (i >= 0 ? r[i] || '' : '');
+  const state = imp.head.map((x, i) => (/^(status|info)$/i.test(x) ? i : -1)).filter((i) => i >= 0);
+  const out = [];
+  for (const r of imp.body) {
+    const d = csvDate(at(r, m.date));
+    let a = csvCents(at(r, m.amount));
+    if (m.credit >= 0) { const c = csvCents(at(r, m.credit)); a = c ? Math.abs(c) : a === null ? null : -Math.abs(a); }
+    if (m.sign >= 0 && a !== null) a = /^s|^d/i.test(at(r, m.sign)) ? -Math.abs(a) : Math.abs(a);
+    // Vorgemerkte Umsätze kommen später endgültig – sonst wären sie doppelt
+    if (!d || !a || state.some((i) => /vorgemerkt|pending|offen/i.test(r[i] || ''))) continue;
+    let t = at(r, m.text), w = a > 0 && m.payer >= 0 ? at(r, m.payer) : at(r, m.who);
+    if (!w) w = /(?:Auftraggeber|Empfänger|Zahlungspflichtiger)\s*:\s*(.+?)(?=\s+(?:Buchungstext|Kto|Ref|IBAN|BLZ)|$)/i.exec(t)?.[1] || '';
+    out.push({ d, w: stripIban(w).slice(0, 120), t: stripIban(t).slice(0, 300), a });
+  }
+  return out;
+}
+async function pickCsv(file) {
+  if (!file) return;
+  if (file.size > 15e6) return toast('Die Datei ist zu groß');
+  if (!BG.data) await loadBudget();
+  let imp = null;
+  try { imp = readCsv(file.name, decodeCsv(await file.arrayBuffer())); } catch (e) { /* unten gemeldet */ }
+  BG.imp = imp || { name: file.name, bad: true };
+  if (imp) await previewCsv();
+  if (location.hash === '#budget/import') render(); else location.hash = '#budget/import';
+}
+async function previewCsv() {
+  const imp = BG.imp;
+  imp.rows = imp.map.date >= 0 && imp.map.amount >= 0 ? csvRows(imp) : [];
+  imp.count = null; imp.err = '';
+  if (!imp.rows.length) { imp.edit = true; return; }
+  try { imp.count = await api('budget_import', { rows: imp.rows, dry: true }); } catch (e) { imp.err = e.message; }
+}
+
+const bdBack = (title, right = '', to = '#budget') => `<div class="bd-top"><a href="${to}" class="link">‹ Zurück</a><h1>${title}</h1><span>${right}</span></div>`;
+const bdPick = (label, cls) => `<label class="${cls}"><input type="file" data-bdfile accept=".csv,.txt,text/csv,text/plain,text/comma-separated-values,application/csv,application/vnd.ms-excel">${label}</label>`;
+function viewBudget() {
+  if (!BG.data) {
+    if (!BG.loading && !BG.error) setTimeout(() => loadBudget());
+    return bdBack('Budget', '', '#start') + (BG.error ? `<div class="card stack" style="gap:12px"><b>${h(BG.error)}</b><button class="btn" data-act="bd" data-v="retry">Nochmal versuchen</button></div>` : '<div class="card rz-busy"><span class="spinner" aria-hidden="true"></span><b>Budget wird geladen …</b></div>');
+  }
+  const [sub, arg] = bdSub();
+  if (sub === 'import') return budgetImportView();
+  if (sub === 'plan') return budgetPlanView();
+  if (sub === 'cat') return budgetCatView(arg || '');
+  if (sub === 'sort') return budgetSortView(null);
+  if (sub === 'tx') return budgetSortView(arg);
+  return budgetHome();
+}
+function budgetHome() {
+  const D = BG.data, now = today(), cur = D.month === now.slice(0, 7);
+  const [y, m] = D.month.split('-').map(Number);
+  const days = cur ? daysInMonth(y, m - 1) - +now.slice(8) + 1 : 0;
+  const limit = D.cats.reduce((n, c) => n + c.limit, 0);
+  const spent = D.cats.reduce((n, c) => n + bdSpent(c.id), 0) + bdSpent('');
+  const left = limit - spent;
+  const over = (c) => c.limit > 0 && bdSpent(c.id) > c.limit, full = (c) => c.limit > 0 && bdSpent(c.id) === c.limit;
+  const cats = [...D.cats].map((c, i) => [c, i]).sort(([a, i], [b, j]) => over(b) - over(a) || full(a) - full(b) || i - j).map(([c]) => c);
+  const link = (id, label, val) => `<a class="bd-line" href="#budget/cat/${id}"><span>${label}</span><b>${val} ›</b></a>`;
+  return `<div class="head"><div><a href="#start" class="link">‹ Start</a><h1>Budget</h1><div class="sub">${LOCK_SVG} nur für dich sichtbar</div></div><a href="#budget/plan" class="btn">Budgets planen</a></div>
+  <div class="card bd-sum">
+    <div class="bd-month"><button data-act="bd" data-v="month" data-id="-1" aria-label="Vorheriger Monat">‹</button><b>${monthName(D.month)}</b><button data-act="bd" data-v="month" data-id="1" aria-label="Nächster Monat" ${cur ? 'disabled' : ''}>›</button></div>
+    ${limit ? `<div class="bd-left"><b class="${left < 0 ? 'overdue' : ''}">${eur(Math.abs(left))}</b><span>${left < 0 ? 'über dem Budget' : 'übrig'}</span></div>
+    <div class="bd-bar big"><i class="${left < 0 ? 'over' : ''}" style="width:${Math.max(0, Math.min(100, spent / limit * 100))}%"></i></div>
+    <div class="bd-row meta"><span>${eur(spent)} ausgegeben</span><span>von ${eurR(limit)}</span></div>`
+    : `<div class="bd-left"><b>${eur(spent)}</b><span>ausgegeben</span></div><a href="#budget/plan" class="hint bd-hint">Lege pro Kategorie einen Monatsbetrag fest, dann siehst du hier, was übrig ist. ›</a>`}
+    <div class="bd-row bd-foot"><span>Einnahmen <b>${eurR(+D.sums.in || 0)}</b></span>${cur && limit ? `<span>${days === 1 ? 'letzter Tag' : `noch ${days} Tage`}${left > 0 ? ` · pro Tag <b>${eur(Math.floor(left / days / 100) * 100, 0)}</b>` : ''}</span>` : ''}</div>
+  </div>
+  ${D.openCount ? `<a href="#budget/sort" class="card p-soon bd-open"><span><b>${D.openCount} ${D.openCount === 1 ? 'Buchung' : 'Buchungen'}</b> noch ohne Kategorie</span><b>Zuordnen ›</b></a>` : ''}
+  ${D.range[0] ? '' : emptyState('basket', 'Noch keine Buchungen', 'Lade im Online-Banking die Umsätze des Gemeinschaftskontos als CSV herunter und lies sie hier ein.')}
+  <div class="card bd-cats">${cats.map((c) => {
+    const x = bdSpent(c.id), o = over(c);
+    const note = o ? `▲ ${eur(x - c.limit)} über Budget` : full(c) ? `${eurR(x)} · aufgebraucht` : c.limit ? `noch ${eur(c.limit - x)} von ${eurR(c.limit)}` : x ? `${eur(x)} · kein Budget` : 'kein Budget';
+    return `<a href="#budget/cat/${c.id}" class="bd-cat"><span class="bd-row"><b>${h(c.name)}</b><span class="${o ? 'overdue' : 'meta'}">${note}</span></span><span class="bd-bar"><i class="${o ? 'over' : ''}" style="width:${c.limit ? Math.max(0, Math.min(100, x / c.limit * 100)) : 0}%"></i></span></a>`;
+  }).join('')}</div>
+  ${D.range[0] ? `<div class="card bd-cats">${link('in', 'Einnahmen', eur(+D.sums.in || 0))}${D.sums.x !== undefined ? link('x', 'Zählt nicht mit (Umbuchungen)', eur(+D.sums.x)) : ''}</div><p class="hint" style="text-align:center">Buchungen eingelesen vom ${fmt(D.range[0], { day: 'numeric', month: 'numeric', year: 'numeric' })} bis ${fmt(D.range[1], { day: 'numeric', month: 'numeric', year: 'numeric' })}</p>` : ''}
+  ${bdPick('CSV vom Gemeinschaftskonto einlesen', 'scan-cta bd-cta')}`;
+}
+function budgetImportView() {
+  const I = BG.imp;
+  if (!I) return bdBack('CSV einlesen') + `<div class="card stack" style="gap:12px"><b>Wähle die CSV-Datei aus deinem Online-Banking</b>${bdPick('Datei auswählen', 'btn primary block')}</div>`;
+  const fileCard = (sub) => `<div class="card bd-file"><span class="bd-csv" aria-hidden="true">CSV</span><span class="p-txt" style="flex:1"><b>${h(I.name)}</b><span class="meta">${sub}</span></span>${bdPick('Ändern', 'link')}</div>`;
+  if (I.bad) return bdBack('CSV einlesen') + fileCard('nicht lesbar') + '<div class="card"><b>In dieser Datei habe ich keine Buchungen gefunden.</b><p class="hint" style="margin:6px 0 0">Bitte im Online-Banking den Export „CSV“ wählen (nicht PDF, MT940 oder Excel).</p></div>';
+  const ds = I.rows.map((r) => r.d).sort(), f = (d) => fmt(d, { day: 'numeric', month: 'numeric', year: 'numeric' });
+  const C = I.count, line = (a, b) => `<div class="bd-line"><span>${a}</span><b>${b}</b></div>`;
+  const cols = I.edit
+    ? CSV_FIELDS.map(([k, l]) => `<label class="bd-line"><span>${l}</span><select data-bdcol="${k}"><option value="-1">–</option>${I.head.map((x, i) => `<option value="${i}" ${I.map[k] === i ? 'selected' : ''}>${h(x || `Spalte ${i + 1}`)}</option>`).join('')}</select></label>`).join('')
+    : CSV_FIELDS.filter(([k]) => I.map[k] >= 0).map(([k, l]) => line(l, h(I.head[I.map[k]]))).join('') + '<button class="link" data-act="bd" data-v="editcols">Spalten anders zuordnen</button>';
+  const ex = I.rows[0];
+  return `${bdBack('CSV einlesen')}
+  ${fileCard(ds.length ? `${ds.length} Buchungen · ${f(ds[0])} bis ${f(ds[ds.length - 1])}` : 'Bitte Spalten zuordnen')}
+  <div class="card bd-cats"><b>${ds.length ? 'Spalten erkannt' : 'Welche Spalte ist was?'}</b>${cols}
+    ${ex ? `<p class="hint">Beispiel: ${f(ex.d)} · ${h(ex.w || ex.t.slice(0, 40))} · <b>${eur(ex.a)}</b></p>` : '<p class="hint">Datum und Betrag werden gebraucht.</p>'}</div>
+  ${I.err ? `<div class="card"><b class="overdue">${h(I.err)}</b></div>` : ''}
+  ${C ? `<div class="card bd-cats">${line('Neu', C.new)}${line('Schon eingelesen, wird übersprungen', C.dup)}${line('Automatisch zugeordnet', C.auto)}${line('Noch zuzuordnen', C.open)}</div>` : ''}
+  <p class="hint bd-lock">${LOCK_SVG}<span>Die Buchungen bleiben auf eurem eigenen Server und gehen nicht an die KI. Kontonummern werden vorher entfernt.</span></p>
+  ${C ? `<button class="btn primary block bd-go" data-act="bd" data-v="import" ${C.new && !BG.busy ? '' : 'disabled'}>${C.new ? `${C.new} ${C.new === 1 ? 'Buchung' : 'Buchungen'} übernehmen` : 'Nichts Neues in dieser Datei'}</button>` : ''}`;
+}
+function budgetSortView(id) {
+  const D = BG.data;
+  const queue = D.open.filter((t) => !BG.skip.has(t.id));
+  const t = id ? [...D.tx, ...D.open].find((x) => x.id === id) : queue[0];
+  const back = id ? `#budget/cat/${t?.c ?? ''}` : '#budget';
+  if (!t) return bdBack('Zuordnen') + `<div class="card bd-done"><h2>${D.openCount ? 'Rest für später' : 'Alles zugeordnet'}</h2><p class="muted">${D.openCount ? `${D.openCount} ${D.openCount === 1 ? 'Buchung bleibt' : 'Buchungen bleiben'} ohne Kategorie.` : 'Dein Budget ist auf dem neuesten Stand.'}</p><a href="#budget" class="btn primary block">Zur Übersicht</a></div>`;
+  if (BG.pick?.id !== t.id) BG.pick = { id: t.id, cat: t.c, remember: !/paypal$/i.test(t.w) };
+  const P = BG.pick;
+  const opts2 = [...D.cats.map((c) => [c.id, c.name]), ...(t.a > 0 ? [['in', 'Einnahme']] : []), ['x', 'Zählt nicht mit']];
+  return `${bdBack(id ? 'Buchung' : 'Zuordnen', id ? '' : `noch ${D.openCount - BG.skip.size}`, back)}
+  <div class="card bd-tx"><span class="muted">${fmtLong(t.d)}</span><b class="w">${h(t.w)}</b>${t.t && t.t !== t.w ? `<span class="muted t">${h(t.t)}</span>` : ''}<b class="a">${eur(t.a)}</b></div>
+  <b class="bd-q">Wohin gehört das?</b>
+  <div class="bd-grid">${opts2.map(([k, n]) => `<button class="rz-chip ${P.cat === k ? 'on' : ''}" aria-pressed="${P.cat === k}" data-act="bd" data-v="pick" data-id="${k}">${h(n)}</button>`).join('')}</div>
+  <p class="hint">„Zählt nicht mit“ ist für Umbuchungen zwischen euren eigenen Konten.</p>
+  <label class="card bd-rem"><input type="checkbox" class="check" data-bdrem ${P.remember ? 'checked' : ''}><span class="p-txt"><b>Für „${h(t.w)}“ merken</b><span class="meta">Beim nächsten Einlesen automatisch zugeordnet</span></span></label>
+  <div class="btns">${id ? '' : '<button class="btn" data-act="bd" data-v="later">Später</button>'}<button class="btn primary" style="flex:2" data-act="bd" data-v="assign" ${P.cat && !BG.busy ? '' : 'disabled'}>${id ? 'Speichern' : 'Weiter'}</button></div>`;
+}
+function budgetCatView(id) {
+  const D = BG.data, list = D.tx.filter((t) => t.c === id);
+  const c = D.cats.find((x) => x.id === id);
+  const x = bdSpent(id);
+  return `${bdBack(h(bdCatName(id)))}
+  <p class="muted" style="text-align:center;margin:0 0 12px">${monthName(D.month)} · ${id === 'in' || id === 'x' ? eur(-x) : `${eur(x)}${c?.limit ? ` von ${eurR(c.limit)}` : ''}`}</p>
+  ${list.length ? `<div class="list">${list.map((t) => `<a class="li bd-item" href="#budget/tx/${t.id}"><span class="p-txt" style="flex:1"><span class="name">${h(t.w)}</span><span class="meta">${fmtShort(t.d)}${t.t && t.t !== t.w ? ' · ' + h(t.t) : ''}</span></span><b>${eur(t.a)}</b></a>`).join('')}</div><p class="hint" style="text-align:center">Tippe auf eine Buchung, um sie anders zuzuordnen.</p>` : '<div class="card muted" style="text-align:center">Keine Buchungen in diesem Monat.</div>'}`;
+}
+const bdAvg = (id) => Math.max(0, -(+BG.data.avg[id] || 0));
+function budgetPlanView() {
+  const D = BG.data;
+  if (!BG.plan) BG.plan = { income: D.income || Math.round((+D.avg.in || 0) / 100) * 100, cats: D.cats.map((c) => ({ ...c })) };
+  const P = BG.plan, has = !!D.range[0], span = D.avgMonths === 1 ? 'Letzter Monat' : `Ø ${D.avgMonths} Monate`;
+  const val = (c) => (c % 100 ? (c / 100).toFixed(2).replace('.', ',') : String(c / 100));
+  return `${bdBack('Budgets planen')}
+  <div class="card bd-cats"><label class="bd-line"><span>Einnahmen im Monat${has ? `<small class="meta">${span}: ${eur(+D.avg.in || 0, 0)}</small>` : ''}</span><span class="bd-euro"><input data-bdinc inputmode="decimal" value="${val(P.income)}" aria-label="Einnahmen im Monat in Euro">€</span></label>
+    <div id="bdFree">${budgetFree()}</div></div>
+  ${has ? '<button class="btn block" data-act="bd" data-v="suggest" style="margin-bottom:12px">Bisherige Ausgaben als Vorschlag übernehmen</button>' : ''}
+  <div class="card bd-cats">${P.cats.map((c, i) => `<div class="bd-line bd-plan"><span class="p-txt" style="flex:1"><input class="bd-name" data-bdname="${i}" value="${h(c.name)}" maxlength="40" placeholder="Name" aria-label="Name der Kategorie">${has && c.id ? `<span class="meta">${span}: ${eur(bdAvg(c.id), 0)}</span>` : ''}</span>
+    <span class="p-step"><button data-act="bd" data-v="step" data-id="${i}:-1" aria-label="${h(c.name)}: 10 € weniger">−</button><input data-bdlimit="${i}" inputmode="decimal" value="${val(c.limit)}" aria-label="${h(c.name)}: Budget in Euro"><button data-act="bd" data-v="step" data-id="${i}:1" aria-label="${h(c.name)}: 10 € mehr">+</button></span>
+    <button class="x" data-act="bd" data-v="delcat" data-id="${i}" aria-label="${h(c.name)} löschen">×</button></div>`).join('')}
+    <button class="link" data-act="bd" data-v="addcat">+ Kategorie anlegen</button></div>
+  <button class="btn primary block bd-go" data-act="bd" data-v="saveplan">Speichern</button>
+  ${has ? '<button class="btn danger block" data-act="bd" data-v="clear" style="margin-top:12px">Alle eingelesenen Buchungen löschen</button>' : ''}`;
+}
+function budgetFree() {
+  const sum = BG.plan.cats.reduce((n, c) => n + c.limit, 0), free = BG.plan.income - sum;
+  return `<div class="bd-line"><span>Verplant</span><b>${eurR(sum)}</b></div><div class="bd-line"><b>${free < 0 ? 'Zu viel verplant' : 'Noch frei'}</b><b style="color:${free < 0 ? 'var(--red)' : 'var(--primary)'}">${eurR(Math.abs(free))}</b></div>`;
+}
+async function budgetAction(v, id) {
+  if (v === 'retry') { BG.error = ''; return render(); }
+  if (v === 'month') return loadBudget(shiftMonth(BG.month, +id));
+  if (v === 'editcols') { BG.imp.edit = true; return render(); }
+  if (v === 'pick') { BG.pick.cat = id; return render(); }
+  if (v === 'later') { BG.skip.add(BG.pick.id); return render(); }
+  if (v === 'step') { const [i, d] = id.split(':').map(Number); const c = BG.plan.cats[i]; c.limit = Math.max(0, c.limit + d * 1000); return render(); }
+  if (v === 'addcat') { BG.plan.cats.push({ id: '', name: '', limit: 0 }); render(); return $$('.bd-name').pop()?.focus(); }
+  if (v === 'delcat') {
+    const c = BG.plan.cats[+id];
+    if (c.id && !confirm(`„${c.name}“ löschen? Die Buchungen darin müssen neu zugeordnet werden. Gelöscht wird erst beim Speichern.`)) return;
+    BG.plan.cats.splice(+id, 1); return render();
+  }
+  if (v === 'suggest') { BG.plan.cats.forEach((c) => { if (c.id && bdAvg(c.id)) c.limit = Math.ceil(bdAvg(c.id) / 1000) * 1000; }); if (+BG.data.avg.in) BG.plan.income = Math.round(BG.data.avg.in / 100) * 100; return render(); }
+  if (BG.busy) return;
+  BG.busy = true;
+  try {
+    if (v === 'saveplan') { if (await budgetPost('budget_plan', { cats: BG.plan.cats, income: BG.plan.income })) { BG.plan = null; toast('Budgets gespeichert'); location.hash = '#budget'; } }
+    if (v === 'clear' && confirm('Wirklich alle eingelesenen Buchungen löschen? Kategorien und Budgets bleiben.')) { if (await budgetPost('budget_clear', {})) { BG.plan = null; toast('Alle Buchungen gelöscht'); location.hash = '#budget'; } }
+    if (v === 'import') {
+      const I = BG.imp, d = await budgetPost('budget_import', { rows: I.rows, sig: I.sig, map: I.map });
+      if (d) { BG.imp = null; BG.skip.clear(); toast(`${d.result.new} Buchungen übernommen`); location.hash = d.openCount ? '#budget/sort' : '#budget'; }
+    }
+    if (v === 'assign') {
+      const P = BG.pick, single = bdSub()[0] === 'tx';
+      const d = await budgetPost('budget_assign', P);
+      if (d) {
+        BG.pick = null;
+        if (d.more) toast(`${d.more} weitere ${d.more === 1 ? 'Buchung' : 'Buchungen'} gleich mit zugeordnet`);
+        if (single) location.hash = '#budget/cat/' + P.cat;
+      }
+    }
+  } finally { BG.busy = false; }
+  if (route() === 'budget') render();
+}
+function bindBudget() {
+  const sub = location.hash;
+  if (BG.sub !== sub) { BG.sub = sub; window.scrollTo(0, 0); if (bdSub()[0] !== 'plan' && BG.plan) BG.plan = null; }
+  const free = () => { $('#bdFree').innerHTML = budgetFree(); };
+  const cents = (el) => Math.max(0, csvCents(el.value) || 0);
+  $('[data-bdinc]')?.addEventListener('input', (e) => { BG.plan.income = cents(e.target); free(); });
+  $$('[data-bdlimit]').forEach((el) => el.addEventListener('input', () => { BG.plan.cats[+el.dataset.bdlimit].limit = cents(el); free(); }));
+  $$('[data-bdname]').forEach((el) => el.addEventListener('input', () => { BG.plan.cats[+el.dataset.bdname].name = el.value; }));
+}
+async function budgetInput(el) {
+  if (el.dataset.bdfile !== undefined) { const f = el.files[0]; await pickCsv(f); return; }
+  if (el.dataset.bdrem !== undefined) BG.pick.remember = el.checked;
+  if (el.dataset.bdcol) { BG.imp.map[el.dataset.bdcol] = +el.value; await previewCsv(); BG.imp.edit = true; render(); }
+}
+const budgetCard = () => (budgetMine() ? `<a href="#budget" class="card bd-start"><span class="bubble"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h13v4"/><path d="M3 7v11a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V10a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z"/><path d="M17 14.5h.01"/></svg></span><span class="p-txt" style="flex:1"><b>Familienbudget</b><span class="meta">${LOCK_SVG} nur für dich sichtbar</span></span><b aria-hidden="true">›</b></a>` : '');
 
 setupSW();
 boot();

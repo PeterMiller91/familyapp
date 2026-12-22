@@ -89,6 +89,9 @@ function db(): PDO
     $pdo = new PDO('sqlite:' . dataDir() . '/familie.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $pdo->exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY;');
     $pdo->exec('CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+    // Kontobuchungen fürs Budget: d = Datum, w = wer, t = Text, a = Betrag in Cent, c = Kategorie, m = Merkname für Regeln
+    $pdo->exec('CREATE TABLE IF NOT EXISTS budget_tx (id TEXT PRIMARY KEY, d TEXT NOT NULL, w TEXT NOT NULL, t TEXT NOT NULL, a INTEGER NOT NULL, c TEXT NOT NULL, m TEXT NOT NULL)');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS budget_tx_d ON budget_tx (d)');
     return $pdo;
 }
 function kget(string $k): ?string
@@ -318,7 +321,7 @@ function state(int $me): array
 /* ---------- Vorrat ---------- */
 // Der Vorrat gehört der Person, die die App eingerichtet hat (Nr. 1)
 function pantryOwner(): int { return (int)(kget('config/pantry_owner') ?? '1'); }
-function pantryOnly(int $me): void { if ($me !== pantryOwner()) fail('Der Vorrat ist nur für eine Person sichtbar.', 403); }
+function pantryOnly(int $me): void { if ($me !== pantryOwner()) fail('Dieser Bereich ist nur für eine Person sichtbar.', 403); }
 
 /* Open-Food-Facts-Kategorien grob auf die Abteilungen der Einkaufsliste abbilden */
 function offCategory(array $tags): string
@@ -400,6 +403,156 @@ function syncBlockTask(array &$b, int $me): void
     }
 }
 
+/* ---------- Budget (nur für dieselbe Person wie der Vorrat) ----------
+   Die Buchungen stehen nicht in state(): Die App ruft sie getrennt ab, die andere Person bekommt sie nie. */
+const BUDGET_CATS = [
+    ['wohnen', 'Wohnen'], ['lebensmittel', 'Lebensmittel'], ['freizeit', 'Freizeit & Restaurant'], ['auto', 'Auto & Mobilität'],
+    ['vers', 'Versicherungen'], ['drogerie', 'Drogerie & Haushalt'], ['sparen', 'Sparen'], ['sonst', 'Sonstiges'],
+];
+// Bekannte Händler. Was hier nicht passt, ordnest du selbst zu.
+const BUDGET_WHO = [
+    'vers' => '/versicherung|\b(allianz|huk|ergo|axa|debeka|devk|generali|signal iduna|hansemerkur|gothaer)\b/u',
+    'lebensmittel' => '/\b(rewe|edeka|aldi|lidl|penny|netto|kaufland|norma|tegut|globus|alnatura|denns|marktkauf|hit)\b|b(ä|ae)cker|metzger|fleischerei/u',
+    'drogerie' => '/\b(dm|rossmann|ikea|tedi|action|depot)\b|drogerie|apotheke/u',
+    'auto' => '/\b(aral|shell|esso|jet|agip|adac|atu|db vertrieb|deutsche bahn)\b|tankstelle|parkhaus/u',
+    'freizeit' => '/restaurant|pizzeria|gastst(ä|ae)tte|\b(netflix|spotify|disney|lieferando|mcdonald|mcdonalds|burger king|kino|café|cafe|cinemaxx|cineplex)\b/u',
+    'wohnen' => '/stadtwerke|hausverwaltung|wohnbau|\b(vattenfall|telekom|vodafone|telefonica|rundfunk|beitragsservice)\b/u',
+];
+const BUDGET_TEXT = ['sparen' => '/sparplan|bauspar|sparrate/u', 'vers' => '/versicherung/u', 'wohnen' => '/\b(miete|kaltmiete|warmmiete|hausgeld|stromabschlag|nebenkosten)\b/u'];
+
+function budgetConf(): array
+{
+    return kjson('config/budget') ?? ['cats' => array_map(fn($c) => ['id' => $c[0], 'name' => $c[1], 'limit' => 0], BUDGET_CATS), 'income' => 0, 'rules' => [], 'maps' => []];
+}
+function budgetSave(array $c): void { ksetJson('config/budget', ['rules' => (object)$c['rules'], 'maps' => (object)$c['maps']] + $c); }
+function sql(string $q, array $args = []): PDOStatement { $st = db()->prepare($q); $st->execute($args); return $st; }
+/* Kontonummern gehören nicht in die App */
+function noIban(string $s): string
+{
+    $s = preg_replace('/\bDE\d{2}(?: ?\d{4}){4} ?\d{2}\b/i', '', $s);
+    $s = preg_replace('/\b[A-Z]{2}\d{2}(?: \d{4}){2,7}(?: \d{1,3})?\b/', '', $s);
+    $s = preg_replace('/\b[A-Z]{2}\d{2}(?=[A-Z0-9]*\d{6})[A-Z0-9]{11,30}\b/', '', $s);
+    return trim(preg_replace('/\s+/u', ' ', $s));
+}
+/* „REWE Markt 0815//Berlin/DE“ und „REWE Markt 4711“ sind derselbe Laden */
+function budgetKey(string $who): string
+{
+    $k = preg_replace('#//.*$#u', '', mb_strtolower($who));
+    return trim(preg_replace('/[^\p{L}]+/u', ' ', $k));
+}
+function budgetGuess(array $conf, string $who, string $text, string $key, int $a): string
+{
+    $ids = array_column($conf['cats'], 'id');
+    $rule = $conf['rules'][$key] ?? null;
+    if ($rule !== null && ($rule === 'x' || ($rule === 'in' && $a > 0) || in_array($rule, $ids, true))) return $rule;
+    if ($a > 0) return 'in';
+    foreach ([[BUDGET_WHO, mb_strtolower($who)], [BUDGET_TEXT, mb_strtolower($text)]] as [$list, $hay])
+        foreach ($list as $cat => $re) if (in_array($cat, $ids, true) && preg_match($re, $hay)) return $cat;
+    return '';
+}
+function budgetMonth(string $m): string { return preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $m) ? $m : substr(now(), 0, 7); }
+function budgetData(string $month): array
+{
+    $month = budgetMonth($month);
+    $conf = budgetConf();
+    $sums = fn(string $m) => sql('SELECT c, SUM(a) FROM budget_tx WHERE d >= ? AND d <= ? GROUP BY c', ["$m-01", "$m-31"])->fetchAll(PDO::FETCH_KEY_PAIR);
+    // Durchschnitt: die letzten bis zu 3 Monate mit Buchungen vor diesem Monat, sonst dieser Monat
+    $prev = sql('SELECT DISTINCT substr(d, 1, 7) FROM budget_tx WHERE d < ? ORDER BY 1 DESC LIMIT 3', ["$month-01"])->fetchAll(PDO::FETCH_COLUMN) ?: [$month];
+    $avg = [];
+    foreach ($prev as $m) foreach ($sums($m) as $c => $n) $avg[$c] = ($avg[$c] ?? 0) + $n / count($prev);
+    return [
+        'month' => $month, 'cats' => $conf['cats'], 'income' => $conf['income'], 'maps' => (object)$conf['maps'],
+        'sums' => (object)$sums($month), 'avg' => (object)array_map(fn($n) => (int)round($n), $avg), 'avgMonths' => count($prev),
+        'tx' => sql('SELECT id, d, w, t, a, c FROM budget_tx WHERE d >= ? AND d <= ? ORDER BY d DESC, id', ["$month-01", "$month-31"])->fetchAll(PDO::FETCH_ASSOC),
+        'open' => sql("SELECT id, d, w, t, a, c FROM budget_tx WHERE c = '' ORDER BY d DESC, id LIMIT 300")->fetchAll(PDO::FETCH_ASSOC),
+        'openCount' => (int)sql("SELECT COUNT(*) FROM budget_tx WHERE c = ''")->fetchColumn(),
+        'range' => sql('SELECT MIN(d), MAX(d) FROM budget_tx')->fetch(PDO::FETCH_NUM),
+    ];
+}
+/* Buchungen aus der CSV übernehmen. dry = nur zählen. Schon vorhandene werden übersprungen. */
+function budgetImport(array $rows, bool $dry): array
+{
+    if (count($rows) > 20000) fail('Die Datei ist zu groß. Bitte einen kürzeren Zeitraum exportieren.');
+    $conf = budgetConf();
+    $n = ['new' => 0, 'dup' => 0, 'auto' => 0, 'open' => 0];
+    $seen = []; $last = '';
+    foreach ($rows as $r) {
+        if (!is_array($r)) continue;
+        $d = (string)($r['d'] ?? ''); $a = (int)($r['a'] ?? 0);
+        if (!preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $d, $x) || !checkdate((int)$x[2], (int)$x[3], (int)$x[1]) || $a === 0 || abs($a) > 1e11) continue;
+        $w = mb_substr(noIban((string)($r['w'] ?? '')), 0, 120);
+        $t = mb_substr(noIban((string)($r['t'] ?? '')), 0, 300);
+        // PayPal verrät den Laden nur im Text
+        if (stripos($w, 'paypal') !== false && preg_match('/Einkauf bei ([^,;]+)/ui', $t, $pp)) $w = mb_substr(trim($pp[1]), 0, 100) . ' (PayPal)';
+        // ING schreibt Kartenzahlungen als „VISA REWE MARKT“
+        $w = preg_replace('/^VISA\s+(?=\S)/u', '', $w);
+        if ($w === '') $w = mb_substr($t, 0, 60) ?: 'Ohne Namen';
+        // Zwei gleiche Buchungen am selben Tag sind zwei Buchungen: mitzählen, die wievielte es in der Datei ist
+        $base = $d . '|' . $a . '|' . mb_strtolower(preg_replace('/\s+/u', '', $w . '|' . $t));
+        $seen[$base] = ($seen[$base] ?? 0) + 1;
+        $id = sha1($base . '|' . $seen[$base]);
+        if (sql('SELECT 1 FROM budget_tx WHERE id = ?', [$id])->fetchColumn()) { $n['dup']++; continue; }
+        $m = budgetKey($w);
+        $c = budgetGuess($conf, $w, $t, $m, $a);
+        $n['new']++; $n[$c === '' ? 'open' : 'auto']++;
+        $last = max($last, $d);
+        if (!$dry) sql('INSERT INTO budget_tx (id, d, w, t, a, c, m) VALUES (?, ?, ?, ?, ?, ?, ?)', [$id, $d, $w, $t, $a, $c, $m]);
+    }
+    return $n + ['last' => substr($last, 0, 7)];
+}
+function budgetAssign(string $id, string $cat, bool $remember): int
+{
+    $conf = budgetConf();
+    $tx = sql('SELECT * FROM budget_tx WHERE id = ?', [$id])->fetch(PDO::FETCH_ASSOC);
+    if (!$tx) fail('Buchung nicht gefunden', 404);
+    if (!in_array($cat, [...array_column($conf['cats'], 'id'), 'in', 'x'], true)) fail('Unbekannte Kategorie');
+    if ($cat === 'in' && (int)$tx['a'] < 0) fail('Eine Ausgabe kann keine Einnahme sein');
+    sql('UPDATE budget_tx SET c = ? WHERE id = ?', [$cat, $id]);
+    if (!$remember || $tx['m'] === '') return 0;
+    $conf['rules'][$tx['m']] = $cat;
+    budgetSave($conf);
+    return sql("UPDATE budget_tx SET c = ? WHERE c = '' AND m = ?" . ($cat === 'in' ? ' AND a > 0' : ''), [$cat, $tx['m']])->rowCount();
+}
+function budgetPlan(array $cats, int $income): void
+{
+    $conf = budgetConf();
+    $old = array_column($conf['cats'], 'id');
+    $next = [];
+    foreach (array_slice($cats, 0, 40) as $i => $c) {
+        $name = trim(mb_substr((string)($c['name'] ?? ''), 0, 40));
+        if ($name === '') continue;
+        $id = in_array($c['id'] ?? '', $old, true) ? $c['id'] : 'k' . (newId() + $i);
+        $next[] = ['id' => $id, 'name' => $name, 'limit' => max(0, min(100000000, (int)($c['limit'] ?? 0)))];
+    }
+    if (!$next) fail('Bitte mindestens eine Kategorie behalten');
+    foreach (array_diff($old, array_column($next, 'id')) as $gone) {
+        sql("UPDATE budget_tx SET c = '' WHERE c = ?", [$gone]);
+        $conf['rules'] = array_filter($conf['rules'], fn($c) => $c !== $gone);
+    }
+    budgetSave(['cats' => $next, 'income' => max(0, min(100000000, $income))] + $conf);
+}
+function budgetExport(): array { return ['conf' => budgetConf(), 'tx' => sql('SELECT * FROM budget_tx')->fetchAll(PDO::FETCH_ASSOC)]; }
+function budgetRestore(array $b, bool $replace): int
+{
+    if ($replace) sql('DELETE FROM budget_tx');
+    $c = is_array($b['conf'] ?? null) ? $b['conf'] : [];
+    // Eigene Planung nur überschreiben, wenn ersetzt wird oder noch keine da ist
+    if (is_array($c['cats'] ?? null) && ($replace || kget('config/budget') === null)) {
+        $cats = [];
+        foreach ($c['cats'] as $x) if (is_array($x) && preg_match('/^[a-z0-9]{1,30}$/', (string)($x['id'] ?? '')) && !in_array($x['id'], ['in', 'x'], true) && trim((string)($x['name'] ?? '')) !== '')
+            $cats[] = ['id' => (string)$x['id'], 'name' => mb_substr(trim((string)$x['name']), 0, 40), 'limit' => max(0, (int)($x['limit'] ?? 0))];
+        if ($cats) budgetSave(['cats' => $cats, 'income' => max(0, (int)($c['income'] ?? 0)), 'rules' => array_filter(is_array($c['rules'] ?? null) ? $c['rules'] : [], 'is_string'), 'maps' => is_array($c['maps'] ?? null) ? $c['maps'] : []]);
+    }
+    $ids = [...array_column(budgetConf()['cats'], 'id'), 'in', 'x', ''];
+    $n = 0;
+    foreach (is_array($b['tx'] ?? null) ? $b['tx'] : [] as $x) {
+        if (!is_array($x) || !preg_match('/^[0-9a-f]{40}$/', (string)($x['id'] ?? '')) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($x['d'] ?? ''))) continue;
+        $cat = in_array($x['c'] ?? '', $ids, true) ? $x['c'] : '';
+        $n += sql('INSERT OR IGNORE INTO budget_tx (id, d, w, t, a, c, m) VALUES (?, ?, ?, ?, ?, ?, ?)', [$x['id'], $x['d'], (string)($x['w'] ?? ''), (string)($x['t'] ?? ''), (int)($x['a'] ?? 0), $cat, (string)($x['m'] ?? '')])->rowCount();
+    }
+    return $n;
+}
+
 /* ---------- Sichern, Übernehmen ---------- */
 const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories', 'recipes', 'favorites', 'pantry'];
 
@@ -407,6 +560,7 @@ function exportData(int $me): array
 {
     $data = [];
     foreach (DATA_TABLES as $t) if ($t !== 'pantry' || $me === pantryOwner()) $data[$t] = klist($t);
+    if ($me === pantryOwner()) $data['budget'] = budgetExport();
     return ['app' => 'familienapp', 'version' => 1, 'exported_at' => now(), 'users' => publicUsers(getUsers()), 'data' => $data];
 }
 
@@ -457,6 +611,7 @@ function importData(array $src, string $mode, int $me, array $users): array
         $counts[$t] = $n;
     }
     if (in_array('categories', $present, true)) kset('config/cats_seeded', '1');
+    if ($me === pantryOwner() && is_array($data['budget'] ?? null)) $counts['budget'] = budgetRestore($data['budget'], $mode === 'replace');
     return $counts;
 }
 
@@ -1093,6 +1248,44 @@ function route(string $action, array $body, callable $post): array
             if (empty($body['on']) && $hit) kdel('favorites/' . $hit['id']);
             return state($me);
         }
+
+        case 'budget':
+            pantryOnly($me);
+            return budgetData((string)($_GET['month'] ?? ''));
+
+        case 'budget_import': {
+            $post();
+            pantryOnly($me);
+            $dry = !empty($body['dry']);
+            $r = budgetImport(is_array($body['rows'] ?? null) ? $body['rows'] : [], $dry);
+            if ($dry) return $r;
+            // Spaltenzuordnung für diese Bank merken
+            $sig = mb_substr((string)($body['sig'] ?? ''), 0, 64);
+            if ($sig !== '' && is_array($body['map'] ?? null)) {
+                $conf = budgetConf();
+                $conf['maps'][$sig] = array_map('intval', array_slice($body['map'], 0, 10));
+                budgetSave($conf);
+            }
+            return ['result' => $r] + budgetData($r['last'] ?: (string)($body['month'] ?? ''));
+        }
+
+        case 'budget_assign':
+            $post();
+            pantryOnly($me);
+            $more = budgetAssign((string)($body['id'] ?? ''), (string)($body['cat'] ?? ''), !empty($body['remember']));
+            return ['more' => $more] + budgetData((string)($body['month'] ?? ''));
+
+        case 'budget_plan':
+            $post();
+            pantryOnly($me);
+            budgetPlan(is_array($body['cats'] ?? null) ? $body['cats'] : [], (int)($body['income'] ?? 0));
+            return budgetData((string)($body['month'] ?? ''));
+
+        case 'budget_clear':
+            $post();
+            pantryOnly($me);
+            sql('DELETE FROM budget_tx');
+            return budgetData((string)($body['month'] ?? ''));
 
         case 'pantry_share': {
             // Darf die andere Person beim Eintragen gewarnt werden, wenn etwas schon da ist?
