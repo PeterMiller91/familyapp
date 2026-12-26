@@ -106,6 +106,7 @@ function applyLocal(action, body) {
     if (id) {
       const x = list(body.table).find((i) => +i.id === id);
       if (x) Object.assign(x, body.item, { updated_at: stamp });
+      if (body.item.done_once) { const b = plannedBlock({ id }); if (b) Object.assign(b, { done: 1, task_id: 0 }); }
       if (id < 0) {
         // Eintrag wurde offline angelegt: Änderung in die wartende Neuanlage übernehmen
         const q = queuedCreate(id);
@@ -124,7 +125,7 @@ function applyLocal(action, body) {
   if (action === 'delete') {
     const id = +body.id;
     const b = body.table === 'blocks' ? list('blocks').find((x) => +x.id === id) : null;
-    if (b && +b.task_id) S.tasks = list('tasks').filter((t) => +t.id !== +b.task_id);
+    if (b && +b.task_id && !b.from_task) S.tasks = list('tasks').filter((t) => +t.id !== +b.task_id);
     S[body.table] = list(body.table).filter((i) => +i.id !== id);
     if (id < 0) { dropCreate(id); return true; }
     return false;
@@ -324,8 +325,12 @@ const PCOLOR = { '1': '#1D4ED8', '2': '#C2410C', '0': '#7C3AED' };
 const pcolor = (id) => PCOLOR[cls(id)];
 const catColor = (name) => (S.categories || []).find((c) => c.name === name)?.color || '#78716C';
 const blockColor = (b) => ((UI.colorMode || b.color_by) === 'cat' ? catColor(b.category) : pcolor(b.owner));
-const blkC = (o) => (o.color ? ' blk' : '');
+const blkC = (o) => (o.color ? ' blk' : '') + (o.ask ? ' ask' : '');
 const blkS = (o) => (o.color ? `--bc:${o.color}` : '');
+/* Wartet die Aufgabe auf mein „Annehmen“? Gemeinsame nur, wenn die andere Person sie eingeplant hat */
+const asksMe = (t) => t.status === 'neu' && (+t.assigned_to === me() || (+t.assigned_to === 0 && !!+t.asked_by && +t.asked_by !== me()));
+const askedBy = (t) => +t.asked_by || +t.created_by;
+const plannedBlock = (t) => (S.blocks || []).find((b) => b.from_task && +b.task_id === +t.id);
 const linkedTask = (b) => (+b.task_id ? S.tasks.find((t) => +t.id === +b.task_id) : null);
 const blockDates = (b, from, to) => expand(b.date, b.repeat, from, to, b.days);
 const DAY_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
@@ -354,7 +359,7 @@ function occurrences(from, to) {
   for (const b of S.blocks || []) {
     const t = linkedTask(b);
     for (const d of blockDates(b, from, to)) {
-      out.push({ date: d, start: b.start_time, end: b.end_time, title: b.title, owner: +b.owner, c: cls(b.owner), table: 'blocks', item: b, block: true, color: blockColor(b), cat: b.category, done: t?.status === 'erledigt' });
+      out.push({ date: d, start: b.start_time, end: b.end_time, title: b.title, owner: +b.owner, c: cls(b.owner), table: 'blocks', item: b, block: true, color: blockColor(b), cat: b.category, done: !!b.done || t?.status === 'erledigt', ask: t?.status === 'neu' });
     }
   }
   for (const t of S.tasks) {
@@ -540,7 +545,7 @@ function render() {
 }
 
 function updateBadges() {
-  const newTasks = S.tasks.filter((t) => t.status === 'neu' && +t.assigned_to === me()).length;
+  const newTasks = S.tasks.filter((t) => asksMe(t)).length;
   const b = $('[data-badge=aufgaben]');
   b.textContent = newTasks || '';
   b.classList.toggle('on', newTasks > 0);
@@ -560,7 +565,7 @@ function viewStart() {
   const t = today();
   const hour = new Date().getHours();
   const greet = hour < 11 ? 'Guten Morgen' : hour < 18 ? 'Hallo' : 'Guten Abend';
-  const incoming = S.tasks.filter((x) => x.status === 'neu' && +x.assigned_to === me() && !UI.later.has(+x.id));
+  const incoming = S.tasks.filter((x) => asksMe(x) && !UI.later.has(+x.id));
   const todayOcc = occurrences(t, t);
   const myOpen = S.tasks.filter((x) => x.status !== 'erledigt' && (+x.assigned_to === me() || +x.assigned_to === 0));
   const overdue = myOpen.filter((x) => x.due_date && x.due_date < t);
@@ -589,7 +594,7 @@ function viewStart() {
     ${UI.hasRecovery === false ? `<div class="card"><b>Tipp: Wiederherstellungscode anlegen</b><div class="muted" style="font-size:13px;margin-top:4px">Falls ihr mal ein Passwort vergesst.</div><div class="btns"><button class="btn" data-act="settings">Jetzt anlegen</button></div></div>` : ''}
     ${incoming.map((x) => `
     <div class="card alert">
-      <div class="kicker">Neue Aufgabe von ${h(uname(x.created_by))}</div>
+      <div class="kicker">Neue Aufgabe von ${h(uname(askedBy(x)))}</div>
       <div style="font-size:16px;font-weight:600;margin-top:6px">${h(x.title)}</div>
       ${x.note ? `<div class="muted" style="font-size:13px;margin-top:4px">„${h(x.note)}“</div>` : ''}
       <div class="muted" style="font-size:13px;margin-top:4px">${x.due_date ? 'Fällig ' + relDay(x.due_date) + (x.due_time ? ', ' + x.due_time : '') + ' · ' : ''}Priorität ${PRIO[x.priority]}</div>
@@ -1339,7 +1344,7 @@ function viewTasks() {
     || cmp((a.due_date || '9999'), b.due_date || '9999') || prioRank[a.priority] - prioRank[b.priority] || b.id - a.id;
   const open = list.filter((x) => x.status !== 'erledigt').sort(sortFn);
   const done = list.filter((x) => x.status === 'erledigt').sort((a, b) => cmp(b.updated_at, a.updated_at));
-  const newCount = S.tasks.filter((x) => x.status === 'neu' && +x.assigned_to === me()).length;
+  const newCount = S.tasks.filter((x) => asksMe(x)).length;
   const seg = (k, l) => `<button data-filter="${k}" aria-pressed="${f === k}">${l}</button>`;
   return `
   ${header('Aufgaben', `${open.length} offen${newCount ? ` · ${newCount} neu` : ''}`)}
@@ -1356,17 +1361,19 @@ function taskCard(x) {
   const mine = +x.assigned_to === me();
   const fromOther = +x.created_by !== me();
   const tags = [];
-  if (x.status === 'neu' && mine) tags.push(`<span class="tag tnew">NEU · von ${h(uname(x.created_by))}</span>`);
+  const ask = asksMe(x);
+  if (ask) tags.push(`<span class="tag tnew">NEU · von ${h(uname(askedBy(x)))}</span>`);
   else if (mine && fromOther) tags.push(`<span class="tag t${cls(x.created_by)}">von ${h(uname(x.created_by))}</span>`);
   else if (+x.assigned_to === 0) tags.push('<span class="tag t0">gemeinsam</span>');
   else if (!mine) tags.push(`<span class="tag t${cls(x.assigned_to)}">für ${h(uname(x.assigned_to))}</span>`);
   else tags.push(`<span class="tag t${cls(me())}">eigene</span>`);
-  if (!mine && +x.assigned_to !== 0 && x.status === 'neu') tags.push('<span class="tag tgray">wartet auf Annahme</span>');
+  if (!mine && !ask && x.status === 'neu') tags.push('<span class="tag tgray">wartet auf Annahme</span>');
   if (!mine && +x.assigned_to !== 0 && x.status === 'offen') tags.push('<span class="tag tgray">angenommen ✓</span>');
   if (x.priority === 'hoch') tags.push('<span class="tag thoch">Hoch</span>');
   if (x.priority === 'niedrig') tags.push('<span class="tag tgray">Niedrig</span>');
   const due = x.due_date ? `<span class="${x.status !== 'erledigt' && x.due_date < t ? 'overdue' : ''}">Fällig ${relDay(x.due_date)}${x.due_time ? ', ' + x.due_time : ''}</span>` : '';
   const rep = x.repeat !== 'none' ? ` · ${repLabel(x.repeat, x.days)}` : '';
+  const pb = plannedBlock(x);
   return `<div class="task ${x.status === 'erledigt' ? 'done' : ''}">
     <input type="checkbox" class="check" data-task="${x.id}" ${x.status === 'erledigt' ? 'checked' : ''} aria-label="${h(x.title)} erledigt">
     <div class="body" data-open="tasks:${x.id}" role="button" tabindex="0">
@@ -1374,7 +1381,8 @@ function taskCard(x) {
       <div class="title">${h(x.title)}</div>
       ${x.note ? `<div class="muted" style="font-size:13px;margin-top:2px">„${h(x.note)}“</div>` : ''}
       ${due || rep ? `<div class="meta" style="margin-top:6px">${due}${rep}</div>` : ''}
-      ${x.status === 'neu' && mine ? `<div class="btns"><button class="btn primary" data-act="accept" data-id="${x.id}">Annehmen</button></div>` : ''}
+      ${pb ? `<div class="meta" style="margin-top:4px">Eingeplant ${relDay(pb.date)}, ${pb.start_time} – ${pb.end_time}</div>` : ''}
+      ${ask ? `<div class="btns"><button class="btn primary" data-act="accept" data-id="${x.id}">Annehmen</button></div>` : ''}
     </div>
   </div>`;
 }
@@ -1507,7 +1515,7 @@ function calDay() {
   const blocks = placed.map(({ o, s, e, col, n }) => {
     const w = `(100% - 52px) / ${n}`;
     return `<button class="tev p${o.c}${blkC(o)}${o.done ? ' done' : ''}" data-open="${o.table}:${o.item.id}" style="top:${s / 60 * H}px;height:${Math.max(22, (e - s) / 60 * H - 2)}px;left:calc(52px + ${w} * ${col});width:calc(${w} - 4px);${blkS(o)}">
-      ${o.block ? `<span class="t">${(UI.colorMode || o.item.color_by) === 'cat' ? avatar(o.owner) : ''}<b>${h(o.title)}</b></span><span class="m">${timeLabel(o)}${o.cat && o.cat !== o.title ? ' · ' + h(o.cat) : ''} · ${h(uname(o.owner))}</span>`
+      ${o.block ? `<span class="t">${(UI.colorMode || o.item.color_by) === 'cat' ? avatar(o.owner) : ''}<b>${h(o.title)}</b></span><span class="m">${timeLabel(o)}${o.ask ? ' · angefragt' : ''}${o.cat && o.cat !== o.title ? ' · ' + h(o.cat) : ''} · ${h(uname(o.owner))}</span>`
         : `<b>${h(o.title)}</b> · ${timeLabel(o)} · ${h(uname(o.owner))}`}</button>`;
   }).join('');
   const nowM = new Date().getHours() * 60 + new Date().getMinutes();
@@ -1517,7 +1525,7 @@ function calDay() {
       <span><b>Mit dem Finger über die Stunden ziehen.</b> An den Griffen oben und unten anpassen. Scrollen: links bei den Uhrzeiten wischen.</span></div>`
     : `<div class="daytools"><div class="cmode" role="group" aria-label="Farbe nach">
         <button data-cmode="person" aria-pressed="${UI.colorMode === 'person'}">Person</button><button data-cmode="cat" aria-pressed="${UI.colorMode === 'cat'}">Kategorie</button></div>
-      <button class="btn primary sm" data-act="selstart"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Zeitblock</button></div>`;
+      </div><div class="planbtns"><button class="btn" data-act="selstart">+ Zeitblock</button><button class="btn primary" data-act="plan">Aufgaben verteilen</button></div>`;
   const selHtml = sel ? `<div class="selbox" id="selbox"><i class="hd top"></i><span id="selLbl"></span><i class="hd bot"></i></div><div class="selpad" id="selpad"></div>` : '';
   const selBar = sel ? `<div class="selbar" id="selbar"><div class="grow"><b id="selRange"></b><span id="selDur"></span></div>
       <button class="btn" data-act="selcancel">Abbrechen</button><button class="btn primary" data-act="selnext">Weiter</button></div>` : '';
@@ -1639,6 +1647,7 @@ function bindView(r) {
         UI.sel = { start, end: Math.min(24 * 60, start + 60) };
         return render();
       }
+      case 'plan': return openPlan();
       case 'selcancel': UI.sel = null; return render();
       case 'selnext': {
         const sel = UI.sel; UI.sel = null; render();
@@ -1695,7 +1704,7 @@ async function toggleTask(id, checked, el) {
   if (checked && t.repeat !== 'none' && t.due_date) {
     // Wiederkehrende Aufgabe: auf den nächsten Termin verschieben
     const next = expand(t.due_date, t.repeat, addDays(t.due_date, 1), addDays(t.due_date, 400), t.days)[0];
-    await save('tasks', { id, due_date: next, status: 'offen' });
+    await save('tasks', { id, due_date: next, status: 'offen', done_once: true });
     toast(`Erledigt – nächstes Mal ${relDay(next)}`);
     return;
   }
@@ -1784,6 +1793,8 @@ function bindSelection(tl) {
 
 function openSheet(html, onSubmit) {
   sheet.classList.remove('closing');
+  document.body.append(toastBox);
+  sheet.guard = null;
   sheet.innerHTML = html;
   sheet.showModal();
   const form = $('form', sheet);
@@ -1792,8 +1803,12 @@ function openSheet(html, onSubmit) {
     if (await onSubmit(new FormData(form), ev.submitter)) sheet.close();
   });
   $$('[data-close]', sheet).forEach((b) => b.addEventListener('click', () => sheet.close()));
-  sheet.addEventListener('click', (ev) => { if (ev.target === sheet) sheet.close(); }, { once: true });
+  sheet.addEventListener('click', (ev) => { if (ev.target === sheet && (!sheet.guard || sheet.guard())) sheet.close(); }, { once: true });
 }
+/* Hinweise müssen über dem offenen Fenster liegen, sonst sind sie verdeckt */
+const toastBox = $('#toasts');
+sheet.addEventListener('close', () => { sheet.guard = null; document.body.append(toastBox); });
+sheet.addEventListener('cancel', (ev) => { if (ev.target === sheet && sheet.guard && !sheet.guard()) ev.preventDefault(); });
 
 function defaultType() {
   return { einkauf: 'einkauf', aufgaben: 'aufgabe', erinnerungen: 'erinnerung' }[route()] || 'termin';
@@ -1863,7 +1878,7 @@ function openForm(type, item = null, draft = null) {
   });
   zbUpdate();
   $('#delBtn')?.addEventListener('click', async () => {
-    if (!confirm('Wirklich löschen?')) return;
+    if (!confirm(item.from_task ? 'Zeitblock löschen? Die Aufgabe bleibt in der Aufgabenliste.' : 'Wirklich löschen?')) return;
     const table = { einkauf: 'shopping', aufgabe: 'tasks', erinnerung: 'reminders', zeitblock: 'blocks' }[type] || 'events';
     if (await del(table, item.id)) sheet.close();
   });
@@ -2193,7 +2208,9 @@ $('#fab').addEventListener('click', () => (route() === 'rezepte' ? openRecipeFor
 function toast(msg) {
   const el = document.createElement('div');
   el.className = 'toast'; el.textContent = msg;
-  $('#toasts').append(el);
+  const host = sheet.open && !sheet.classList.contains('closing') ? sheet : document.body;
+  if (toastBox.parentNode !== host) host.append(toastBox);
+  toastBox.append(el);
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 260); }, 3300);
 }
 
@@ -2251,11 +2268,12 @@ function checkDue() {
 /* Neue Aufgaben von der anderen Person melden */
 function checkNewTasks() {
   const key = 'seenTasks:' + me();
+  const sk = (t) => (t.asked_at ? `${+t.id}:${t.asked_at}` : +t.id); // neu angefragt = neu melden
   const seen = new Set(JSON.parse(localStorage.getItem(key) || 'null') || []);
   const first = !localStorage.getItem(key);
-  const incoming = S.tasks.filter((t) => t.status === 'neu' && +t.assigned_to === me());
-  for (const t of incoming) if (!seen.has(+t.id) && !first) notify(`Neue Aufgabe von ${uname(t.created_by)}`, t.title);
-  localStorage.setItem(key, JSON.stringify(S.tasks.map((t) => +t.id)));
+  const incoming = S.tasks.filter((t) => asksMe(t));
+  for (const t of incoming) if (!seen.has(sk(t)) && !first) notify(`Neue Aufgabe von ${uname(askedBy(t))}`, t.title);
+  localStorage.setItem(key, JSON.stringify(S.tasks.map(sk)));
 }
 
 async function refresh() {
@@ -3083,6 +3101,228 @@ async function budgetInput(el) {
   if (el.dataset.bdcol) { BG.imp.map[el.dataset.bdcol] = +el.value; await previewCsv(); BG.imp.edit = true; render(); }
 }
 const budgetCard = () => (budgetMine() ? `<a href="#budget" class="card bd-start"><span class="bubble"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h13v4"/><path d="M3 7v11a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1V10a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z"/><path d="M17 14.5h.01"/></svg></span><span class="p-txt" style="flex:1"><b>Familienbudget</b><span class="meta">${LOCK_SVG} nur für dich sichtbar</span></span><b aria-hidden="true">›</b></a>` : '');
+
+/* ---------- Aufgaben per Ziehen auf den Tag verteilen ----------
+   Erst „einplanen“ speichert. Zeiten in Minuten seit Mitternacht. */
+const PL_PX = 44, PL_SLOT = 30;
+let PL = null;
+const plMin = (t) => { const m = toMin(t); return m === 1439 ? 1440 : m; };
+const plTask = (id) => S.tasks.find((t) => +t.id === +id);
+const plDur = (m) => (m < 60 ? `${m} Min.` : `${String(m / 60).replace('.', ',')} Std.`);
+function openPlan() {
+  const date = UI.calDate;
+  const mine = (b) => b.from_task && !b.done && b.date === date && (b.repeat || 'none') === 'none' && +b.id > 0 && linkedTask(b) && linkedTask(b).status !== 'erledigt';
+  const items = (S.blocks || []).filter(mine).map((b) => ({ task: +b.task_id, block: +b.id, own: true, owner: +b.owner, s: plMin(b.start_time), e: plMin(b.end_time) }));
+  PL = { date, items, own: items.map((x) => ({ ...x })), sel: 0, tab: 0 };
+  const cols = [me(), other()];
+  openSheet(`<div class="plan">
+    <div class="sheet-head"><div><h2>Aufgaben verteilen</h2><span class="meta">${fmtLong(date)}</span></div><button type="button" id="plX" class="pl-x" aria-label="Schließen">×</button></div>
+    <div class="pl-tray" id="plTray"></div>
+    <div class="pl-heads">${cols.map((id) => `<span>${avatar(id)}<b>${h(ownerLabel(id))}</b><small id="plSum${id}"></small></span>`).join('')}</div>
+    <div id="plAll"></div>
+    <div class="pl-scroll" id="plScroll"><div class="pl-grid" id="plGrid"></div></div>
+    <div id="plFoot"></div></div>`);
+  sheet.guard = () => !plChanges() || confirm('Nicht gespeicherte Verteilung verwerfen?');
+  $('#plX').addEventListener('click', () => { if (sheet.guard()) sheet.close(); });
+  plRender();
+  const first = Math.min(...items.map((x) => x.s), date === today() ? new Date().getHours() * 60 : 480);
+  $('#plScroll').scrollTop = Math.max(0, first / 60 * PL_PX - 20);
+  const box = $('.plan', sheet);
+  box.addEventListener('pointerdown', plDown);
+  box.addEventListener('click', plClick);
+  box.addEventListener('change', (ev) => { if (ev.target.id === 'plStart' && ev.target.value) plSet((x) => { const len = x.e - x.s; return plPut(x, x.owner, Math.round(toMin(ev.target.value) / PL_SLOT) * PL_SLOT, len); }); });
+}
+/* Offene Aufgaben ohne Zeitblock; Liegengebliebenes von früheren Tagen lässt sich neu einplanen */
+function plTray() {
+  const placed = new Set(PL.items.map((x) => x.task)), own = new Set(PL.own.map((x) => x.task)), t0 = today();
+  const active = new Map((S.blocks || []).filter((b) => +b.task_id && !b.done).map((b) => [+b.task_id, b]));
+  const rank = { hoch: 0, normal: 1, niedrig: 2 };
+  return S.tasks.filter((t) => {
+    if (t.status === 'erledigt' || +t.id < 0 || placed.has(+t.id)) return false;
+    const b = active.get(+t.id);
+    return !b || own.has(+t.id) || (b.from_task && (b.repeat || 'none') === 'none' && b.date < t0);
+  }).sort((a, b) => cmp(a.due_date || '9999', b.due_date || '9999') || rank[a.priority] - rank[b.priority] || a.id - b.id);
+}
+const plChanges = () => {
+  const key = (x) => [x.task, x.owner, x.s, x.e].join();
+  const a = new Set(PL.own.map(key)), b = new Set(PL.items.map(key));
+  return PL.items.filter((x) => !a.has(key(x))).length + PL.own.filter((x) => !PL.items.some((y) => y.task === x.task)).length + (b.size - PL.items.length);
+};
+/* Was am Tag schon feststeht: Termine und andere Zeitblöcke */
+function plFixed() {
+  const own = new Set(PL.own.map((x) => x.block));
+  return occurrences(PL.date, PL.date).filter((o) => o.start && (o.table === 'events' || o.table === 'blocks') && !(o.block && own.has(+o.item.id)))
+    .map((o) => { const s = toMin(o.start); let e = o.end ? plMin(o.end) : s + 30; if (e <= s) e = Math.min(1440, s + 30); return { o, owner: o.owner, s, e }; });
+}
+const plMeets = (a, b) => a === b || a === 0 || b === 0;
+/* Nächste freie Zeit für diese Person, null = kein Platz mehr */
+function plFree(owner, s, len, task) {
+  const all = [...plFixed(), ...PL.items.filter((x) => x.task !== task)].filter((x) => plMeets(x.owner, owner));
+  const ok = (t) => t >= 0 && t + len <= 1440 && !all.some((x) => t < x.e && t + len > x.s);
+  for (let d = 0; d <= 1440; d += PL_SLOT) { if (ok(s + d)) return s + d; if (ok(s - d)) return s - d; }
+  return null;
+}
+function plPut(x, owner, s, len) {
+  const f = plFree(owner, Math.max(0, Math.min(1440 - len, s)), len, x.task);
+  if (f === null) { toast('An diesem Tag ist dafür kein Platz mehr'); return x; }
+  return { ...x, owner, s: f, e: f + len };
+}
+function plNew(task) {
+  const own = PL.own.find((x) => x.task === task), b = plannedBlock({ id: task });
+  return { task, block: own?.block || (b ? +b.id : 0), own: !!own };
+}
+function plSet(fn) { PL.items = PL.items.map((x) => (x.task === PL.sel ? fn(x) : x)); plRender(); }
+/* Lage in den zwei Spalten: links immer „Ich“ */
+const plPos = (owner, s, e) => {
+  const w = '(100% - 52px) / 2';
+  return `top:${s / 60 * PL_PX + 1}px;height:${(e - s) / 60 * PL_PX - 2}px;left:${+owner === other() ? `calc(52px + ${w})` : '46px'};width:${+owner === 0 ? 'calc(100% - 46px)' : `calc(${w})`};--bc:${pcolor(owner)}`;
+};
+function plRender() {
+  const tray = plTray(), t0 = today(), keep = $('.pl-chips', sheet)?.scrollLeft || 0;
+  $('#plTray').innerHTML = `<div class="row-between"><b>${tray.length ? `${tray.length} offene ${tray.length === 1 ? 'Aufgabe' : 'Aufgaben'}` : 'Keine offenen Aufgaben übrig'}</b><span class="meta">${tray.length ? 'ziehen oder antippen' : ''}</span></div>
+    ${tray.length ? `<div class="pl-chips" style="--rows:${Math.min(3, Math.ceil(tray.length / 2))}">${tray.map((t) => {
+      const b = plannedBlock(t), late = t.due_date && t.due_date < t0;
+      const sub = b && b.date < t0 ? `<span class="overdue">war ${relDay(b.date)} geplant</span>` : t.due_date ? `<span class="${late ? 'overdue' : ''}">${late ? 'überfällig' : 'fällig ' + relDay(t.due_date)}</span>` : 'ohne Datum';
+      return `<button type="button" class="pl-chip" data-pt="${t.id}"><i aria-hidden="true"></i><span><b>${h(t.title)}</b><small>${sub}</small></span>${avatar(t.assigned_to)}</button>`;
+    }).join('')}</div>` : ''}`;
+  if (keep) $('.pl-chips', sheet).scrollLeft = keep;
+  for (const id of [me(), other()]) {
+    const n = PL.items.filter((x) => plMeets(x.owner, id)).reduce((a, x) => a + x.e - x.s, 0);
+    $('#plSum' + id).textContent = n ? '+ ' + plDur(n) : '';
+  }
+  const all = occurrences(PL.date, PL.date).filter((o) => !o.start && !o.task);
+  $('#plAll').innerHTML = all.length ? `<p class="meta pl-all">Ganztägig: ${all.map((o) => h(o.title)).join(', ')}</p>` : '';
+  const seen = [];
+  const fixed = plFixed().map((x) => {
+    const n = seen.filter((y) => plMeets(y.owner, x.owner) && y.s < x.e && y.e > x.s).length; seen.push(x);
+    return `<div class="pl-b fix ${x.o.done ? 'done' : ''}" style="${plPos(x.owner, x.s, x.e)};${n ? `margin-left:${n * 16}px;padding-right:${n * 16}px` : ''}"><b>${h(x.o.title)}</b><small>${timeLabel(x.o)}</small></div>`;
+  }).join('');
+  const items = PL.items.map((x) => {
+    const t = plTask(x.task), o = PL.own.find((y) => y.task === x.task);
+    const same = o && o.owner === x.owner && o.s === x.s && o.e === x.e;
+    const ask = same ? t?.status === 'neu' : x.owner !== me();
+    const time = `${minLabel(x.s)} – ${minLabel(x.e)}`;
+    return `<button type="button" class="pl-b ${ask ? 'ask' : ''} ${PL.sel === x.task ? 'on' : ''}" data-pb="${x.task}" style="${plPos(x.owner, x.s, x.e)}" aria-label="${h(t?.title)}, ${time}, ${h(ownerLabel(x.owner))}"><b>${h(t?.title)}</b>${x.e - x.s >= 60 ? `<small>${time}${ask ? ' · angefragt' : ''}</small>` : ''}</button>`;
+  }).join('');
+  $('#plGrid').innerHTML = `<div class="pl-col" data-col="${me()}"></div><div class="pl-col b" data-col="${other()}"></div>
+    ${Array.from({ length: 24 }, (_, i) => `<div class="pl-h" style="top:${i * PL_PX}px"><span>${pad(i)}:00</span></div>`).join('')}${fixed}${items}<div class="pl-drop" id="plDrop" hidden></div>`;
+  const x = PL.items.find((i) => i.task === PL.sel);
+  const fresh = PL.items.filter((i) => !i.own).length, n = plChanges();
+  $('#plFoot').innerHTML = x ? `<div class="pl-edit">
+      <div class="row-between"><b>${h(plTask(x.task)?.title)}</b><button type="button" class="link" data-pa="back" style="color:var(--red)">Zurücklegen</button></div>
+      <div class="pl-3">${[me(), 0, other()].map((id) => `<button type="button" class="btn ${x.owner === id ? 'on' : ''}" style="--bc:${pcolor(id)}" aria-pressed="${x.owner === id}" data-pa="who" data-v="${id}">${h(ownerLabel(id))}</button>`).join('')}</div>
+      <div class="pl-3"><input type="time" id="plStart" step="1800" value="${minToT(x.s)}" aria-label="Beginn"><button type="button" class="btn" data-pa="len" data-v="-30" ${x.e - x.s <= 30 ? 'disabled' : ''}>− 30 Min.</button><button type="button" class="btn" data-pa="len" data-v="30">+ 30 Min.</button></div>
+      <button type="button" class="btn primary block" data-pa="ok">Fertig · ${minLabel(x.s)} – ${minLabel(x.e)}</button></div>`
+    : `<button type="button" class="btn primary block pl-go" data-pa="save" ${n && !PL.busy ? '' : 'disabled'}>${!n ? (PL.own.length ? 'Keine Änderungen' : 'Noch nichts verteilt') : fresh === n ? `${n} ${n === 1 ? 'Zeitblock' : 'Zeitblöcke'} einplanen` : 'Änderungen speichern'}</button>`;
+  if (x) $(`[data-pb="${x.task}"]`, sheet)?.scrollIntoView({ block: 'nearest' });
+}
+async function plClick(ev) {
+  if (PL.noClick) return;
+  const b = ev.target.closest('[data-pt],[data-pb],[data-pa]');
+  if (!b) return;
+  if (b.dataset.pb) { PL.sel = PL.sel === +b.dataset.pb ? 0 : +b.dataset.pb; return plRender(); }
+  if (b.dataset.pt) {
+    // Antippen statt Ziehen: nächste freie Zeit, danach anpassen
+    const id = +b.dataset.pt, now = new Date();
+    const from = PL.date === today() ? Math.ceil((now.getHours() * 60 + now.getMinutes()) / PL_SLOT) * PL_SLOT : 540;
+    const x = plPut(plNew(id), +plTask(id).assigned_to, from, 60);
+    if (x.e) { PL.items.push(x); PL.sel = id; plRender(); }
+    return;
+  }
+  const v = +b.dataset.v;
+  switch (b.dataset.pa) {
+    case 'who': return plSet((x) => plPut(x, v, x.s, x.e - x.s));
+    case 'len': return plSet((x) => {
+      const len = Math.max(30, x.e - x.s + v);
+      if (v > 0 && (x.s + len > 1440 || plFree(x.owner, x.s, len, x.task) !== x.s)) { toast('Danach ist schon etwas eingetragen'); return x; }
+      return { ...x, e: x.s + len };
+    });
+    case 'back': PL.items = PL.items.filter((x) => x.task !== PL.sel); PL.sel = 0; return plRender();
+    case 'ok': PL.sel = 0; return plRender();
+    case 'save': return plSave();
+  }
+}
+async function plSave() {
+  if (PL.busy) return;
+  const p = PL, n = p.items.filter((x) => !x.own).length;
+  p.busy = true; plRender();
+  try {
+    S = await api('plan_tasks', {
+      date: p.date, remove: p.own.filter((x) => !p.items.some((y) => y.task === x.task)).map((x) => x.block),
+      items: p.items.filter((x) => !p.own.some((y) => y.task === x.task && y.owner === x.owner && y.s === x.s && y.e === x.e))
+        .map((x) => ({ task: x.task, block: x.block, owner: x.owner, start_time: minToT(x.s), end_time: minToT(x.e) })),
+    });
+    render(); sheet.close();
+    toast(n ? `${n} ${n === 1 ? 'Zeitblock' : 'Zeitblöcke'} eingeplant` : 'Tagesplan gespeichert');
+  } catch (e) {
+    p.busy = false;
+    toast(e.offline ? 'Zum Einplanen brauchst du Internet. Deine Verteilung bleibt hier offen.' : e.message);
+    // Inzwischen geändert: aktuellen Stand holen, damit die Liste stimmt
+    if (!e.offline) try { S = await api('state'); p.items = p.items.filter((x) => plTask(x.task) && plTask(x.task).status !== 'erledigt' && (x.block || !(S.blocks || []).some((b) => +b.task_id === x.task && !b.done))); } catch (e2) { /* Liste bleibt */ }
+    if (sheet.open && PL === p) plRender();
+  }
+}
+function plDown(ev) {
+  const el = ev.target.closest('[data-pt],[data-pb]');
+  if (!el || ev.button || PL.drag || PL.busy) return;
+  const task = +(el.dataset.pt || el.dataset.pb), cur = PL.items.find((x) => x.task === task);
+  const len = cur ? cur.e - cur.s : 60, x0 = ev.clientX, y0 = ev.clientY, pid = ev.pointerId;
+  const grab = cur ? y0 - el.getBoundingClientRect().top : PL_PX / 2;
+  const sc = $('#plScroll'), grid = $('#plGrid'), drop = $('#plDrop');
+  let on = false, x = x0, y = y0, hit = null, ghost = null, raf = 0, edge = 0;
+  const aim = () => {
+    const r = sc.getBoundingClientRect(), g = grid.getBoundingClientRect();
+    ghost.style.transform = `translate(${Math.max(6, Math.min(innerWidth - 176, x - 85))}px,${y - 66}px) rotate(-2deg)`;
+    hit = null;
+    if (y > r.top && y < r.bottom && x > r.left - 10) {
+      const owner = cur?.owner === 0 ? 0 : x < g.left + 46 + (g.width - 46) / 2 ? me() : other();
+      const want = Math.max(0, Math.min(1440 - len, Math.round((y - grab - g.top) / PL_PX * 60 / PL_SLOT) * PL_SLOT));
+      const s = plFree(owner, want, len, task);
+      if (s !== null) hit = { owner, s, e: s + len };
+    }
+    drop.hidden = !hit;
+    if (hit) { drop.style.cssText = plPos(hit.owner, hit.s, hit.e); drop.textContent = `${minLabel(hit.s)} – ${minLabel(hit.e)}`; }
+    $$('.pl-col', grid).forEach((c) => { c.classList.toggle('hot', !!hit && plMeets(+c.dataset.col, hit.owner)); c.style.setProperty('--bc', pcolor(+c.dataset.col)); });
+    $('#plTray').classList.toggle('hot', !!cur && y < r.top);
+  };
+  const tick = () => {
+    const r = sc.getBoundingClientRect();
+    // Am Rand weiterrollen, aber erst nach kurzem Verweilen: Beim Hineinziehen soll nichts wegrutschen
+    const dir = y > r.top && y < r.top + 34 ? -1 : y > r.bottom - 34 && y < r.bottom + 40 ? 1 : 0;
+    if (!dir) edge = 0;
+    else if (!edge) edge = performance.now();
+    else if (performance.now() - edge > 300) sc.scrollTop += dir * 7;
+    aim(); raf = requestAnimationFrame(tick);
+  };
+  const move = (e) => {
+    if (e.pointerId !== pid) return;
+    x = e.clientX; y = e.clientY;
+    if (on || Math.hypot(x - x0, y - y0) < 7) return;
+    // Seitliches Wischen über die Aufgaben blättert, erst nach unten ziehen hebt an
+    if (!cur && e.pointerType === 'touch' && Math.abs(x - x0) > Math.abs(y - y0)) return;
+    on = true; PL.drag = true;
+    ghost = document.createElement('div'); ghost.className = 'pl-ghost'; ghost.textContent = plTask(task).title;
+    sheet.append(ghost); el.classList.add('lift'); navigator.vibrate?.(12);
+    tick();
+  };
+  const end = (e) => {
+    if (e.pointerId !== undefined && e.pointerId !== pid) return;
+    ['pointermove', 'pointerup', 'pointercancel'].forEach((n, i) => window.removeEventListener(n, i ? end : move));
+    sheet.removeEventListener('close', end);
+    cancelAnimationFrame(raf); PL.drag = false;
+    if (!on) return;
+    if (e.type === 'pointerup') aim();
+    ghost.remove(); $('#plTray')?.classList.remove('hot');
+    PL.noClick = true; setTimeout(() => { PL.noClick = false; }, 60);
+    if (e.type === 'pointerup') {
+      if (hit) { PL.items = [...PL.items.filter((i) => i.task !== task), { ...(cur || plNew(task)), ...hit }]; PL.sel = 0; }
+      else if (cur && y < sc.getBoundingClientRect().top) { PL.items = PL.items.filter((i) => i.task !== task); PL.sel = 0; }
+    }
+    if (sheet.open) plRender();
+  };
+  window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+  sheet.addEventListener('close', end);
+}
 
 setupSW();
 boot();

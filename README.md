@@ -23,6 +23,13 @@ SQLite-Datei. Eine Datenbank müsst ihr nicht anlegen.
    Danach ist die Einrichtungsseite gesperrt.
 4. **Aufs Handy:** iPhone: Safari → Teilen → „Zum Home-Bildschirm“. Android: Chrome → Menü → „App installieren“.
 
+## Aufgaben auf den Tag verteilen
+
+**Kalender → Tag → Aufgaben verteilen** zeigt alle offenen Aufgaben ohne Zeitblock, fällige zuerst.
+Eine Aufgabe nach unten in die Spalte einer Person ziehen (oder antippen), bei Bedarf Zeit, Dauer und
+Person anpassen und mit **Zeitblöcke einplanen** speichern. Was die andere Person betrifft, ist
+„angefragt“, bis sie es annimmt. Wird der Zeitblock gelöscht, bleibt die Aufgabe bestehen.
+
 ## Rezepte
 
 Im Tab **Rezepte** stellst du ein: Ernährung (vegan, vegetarisch, pescetarisch, omnivor), Personen,

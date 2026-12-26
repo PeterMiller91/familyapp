@@ -381,8 +381,9 @@ function rememberEan(array $x): void
 }
 
 /* Ein Zeitblock der Art „Aufgabe“ hat eine Aufgabe in der Aufgabenliste: anlegen, mitändern oder entfernen */
-function syncBlockTask(array &$b, int $me): void
+function syncBlockTask(array &$b, int $me, ?array $before = null): void
 {
+    if (!empty($b['from_task'])) { syncPlanned($b, $me, $before); return; }
     $old = (int)($b['task_id'] ?? 0) ? kjson('tasks/' . $b['task_id']) : null;
     if ($b['kind'] !== 'task') {
         if ($old) kdel('tasks/' . $old['id']);
@@ -404,6 +405,58 @@ function syncBlockTask(array &$b, int $me): void
             'id' => $tid, 'block_id' => $b['id'], 'created_by' => $me, 'created_at' => now(), 'updated_at' => now(),
         ]));
         $b['task_id'] = $tid;
+    }
+}
+
+/* Eingeplante Aufgabe („Aufgaben verteilen“): Die Aufgabe gab es schon vorher. Fälligkeit und Wiederholung
+   bleiben unberührt, und sie bleibt bestehen, wenn der Zeitblock gelöscht wird. */
+function syncPlanned(array &$b, int $me, ?array $before): void
+{
+    $t = (int)($b['task_id'] ?? 0) ? kjson('tasks/' . $b['task_id']) : null;
+    if ($b['kind'] !== 'task') { $b['task_id'] = 0; $b['from_task'] = 0; return; }
+    if (!$t) return;
+    $to = (int)$b['owner'];
+    $set = ['title' => $b['title'], 'assigned_to' => $to, 'note' => $b['note']];
+    $moved = !$before;
+    foreach (['owner', 'date', 'start_time', 'end_time'] as $f) if ($before && (string)$before[$f] !== (string)$b[$f]) $moved = true;
+    if ($t['status'] !== 'erledigt') {
+        if ($to === $me) $set['status'] = 'offen';
+        // Betrifft es die andere Person, muss sie die Zeit annehmen – auch bei „Gemeinsam“
+        elseif ($moved) $set += ['status' => 'neu', 'asked_by' => $me, 'asked_at' => now()];
+    }
+    ksetJson('tasks/' . $t['id'], array_merge($t, $set, ['updated_at' => now()]));
+}
+/* Der Zeitblock einer eingeplanten Aufgabe */
+function plannedBlock(int $task): ?array
+{
+    foreach (klist('blocks') as $b) if (!empty($b['from_task']) && (int)$b['task_id'] === $task) return $b;
+    return null;
+}
+/* Geschafft: Der Block bleibt durchgestrichen stehen, die Aufgabe hängt nicht mehr daran */
+function finishPlanned(int $task): void
+{
+    if ($b = plannedBlock($task)) ksetJson('blocks/' . $b['id'], array_merge($b, ['done' => 1, 'task_id' => 0, 'updated_at' => now()]));
+}
+function planTasks(array $body, int $me, array $userIds): void
+{
+    $base = newId();
+    foreach (array_slice(is_array($body['remove'] ?? null) ? $body['remove'] : [], 0, 100) as $id) {
+        $b = kjson('blocks/' . (int)$id);
+        if ($b && !empty($b['from_task']) && empty($b['done'])) kdel('blocks/' . $b['id']);
+    }
+    foreach (array_values(array_slice(is_array($body['items'] ?? null) ? $body['items'] : [], 0, 100)) as $i => $x) {
+        if (!is_array($x)) continue;
+        $t = kjson('tasks/' . (int)($x['task'] ?? 0));
+        if (!$t || $t['status'] === 'erledigt') fail('Eine der Aufgaben ist inzwischen erledigt oder gelöscht. Bitte prüfe die Liste.', 409);
+        $data = clean('blocks', ['date' => $body['date'] ?? '', 'owner' => $x['owner'] ?? 0, 'start_time' => $x['start_time'] ?? '', 'end_time' => $x['end_time'] ?? ''], $userIds);
+        if ($data['end_time'] <= $data['start_time']) fail('Das Ende muss nach dem Beginn liegen');
+        $old = current(array_filter(klist('blocks'), fn($b) => (int)$b['task_id'] === (int)$t['id'])) ?: null;
+        if (($old['id'] ?? 0) !== (int)($x['block'] ?? 0)) fail("„{$t['title']}“ wurde inzwischen schon eingeplant oder geändert. Bitte prüfe die Liste.", 409);
+        $next = $old
+            ? array_merge($old, $data, ['updated_at' => now()])
+            : array_merge(DEFAULTS['blocks'], $data, ['id' => $base + $i, 'title' => $t['title'], 'note' => $t['note'] ?? '', 'kind' => 'task', 'task_id' => $t['id'], 'from_task' => 1, 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]);
+        syncBlockTask($next, $me, $old);
+        ksetJson('blocks/' . $next['id'], $next);
     }
 }
 
@@ -690,7 +743,11 @@ function importData(array $src, string $mode, int $me, array $users): array
                 'id' => $id, 'created_by' => $person($raw['created_by'] ?? $me),
                 'created_at' => $stamp($raw['created_at'] ?? null), 'updated_at' => $stamp($raw['updated_at'] ?? null),
             ]);
-            if ($t === 'blocks') $item['task_id'] = (int)($raw['task_id'] ?? 0);
+            if ($t === 'blocks') {
+                $item['task_id'] = (int)($raw['task_id'] ?? 0);
+                foreach (['from_task', 'done'] as $f) if (!empty($raw[$f])) $item[$f] = 1;
+            }
+            if ($t === 'tasks' && isset($raw['asked_by'])) $item += ['asked_by' => $person($raw['asked_by']), 'asked_at' => $stamp($raw['asked_at'] ?? null)];
             if ($t === 'tasks' && isset($raw['block_id'])) $item['block_id'] = (int)$raw['block_id'];
             ksetJson("$t/$id", $item);
             $n++;
@@ -1267,7 +1324,10 @@ function route(string $action, array $body, callable $post): array
                 $old = kjson("$table/$id");
                 if (!$old) fail('Eintrag nicht gefunden', 404);
                 $next = array_merge($old, $data, ['updated_at' => now()]);
-                if ($table === 'blocks') syncBlockTask($next, $me);
+                if ($table === 'blocks') syncBlockTask($next, $me, $old);
+                if ($table === 'tasks' && !empty($input['done_once'])) finishPlanned($id); // wiederkehrend: für diesmal geschafft
+                elseif ($table === 'tasks' && ($next['title'] !== $old['title'] || (int)$next['assigned_to'] !== (int)$old['assigned_to']) && ($pb = plannedBlock($id)))
+                    ksetJson('blocks/' . $pb['id'], array_merge($pb, ['title' => $next['title'], 'owner' => $next['assigned_to'], 'updated_at' => now()]));
                 if ($table === 'categories' && $next['name'] !== $old['name']) {
                     // Umbenannt: Zeitblöcke mit dem alten Namen ziehen mit
                     foreach (klist('blocks') as $x) {
@@ -1300,11 +1360,20 @@ function route(string $action, array $body, callable $post): array
             if ($table === 'blocks') {
                 // Zeitblock als Aufgabe: die verknüpfte Aufgabe verschwindet mit
                 $b = kjson("blocks/$delId");
-                if ($b && (int)$b['task_id']) kdel('tasks/' . $b['task_id']);
+                if ($b && (int)$b['task_id'] && empty($b['from_task'])) kdel('tasks/' . $b['task_id']);
+            }
+            if ($table === 'tasks' && ($pb = plannedBlock($delId))) {
+                if ((kjson("tasks/$delId")['status'] ?? '') === 'erledigt') finishPlanned($delId); else kdel('blocks/' . $pb['id']);
             }
             kdel("$table/$delId");
             return state($me);
         }
+
+        case 'plan_tasks':
+            // Fenster „Aufgaben verteilen“: alles auf einmal oder gar nichts
+            $post();
+            planTasks($body, $me, $userIds);
+            return state($me);
 
         case 'add_shopping': {
             // Mehrere Artikel auf einmal, z. B. die Zutaten eines Rezepts
@@ -1433,7 +1502,7 @@ function route(string $action, array $body, callable $post): array
             $ids = array_slice(array_filter(array_map('intval', is_array($body['ids'] ?? null) ? $body['ids'] : [])), 0, 500);
             foreach ($ids as $id) {
                 $t = kjson("tasks/$id");
-                if ($t && $t['status'] === 'erledigt') kdel("tasks/$id");
+                if ($t && $t['status'] === 'erledigt') { finishPlanned($id); kdel("tasks/$id"); }
             }
             return state($me);
         }
