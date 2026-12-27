@@ -80,6 +80,9 @@ Unter **Einkauf → Vorrat** (nur für die Person, die bei der Einrichtung als E
 - Neue Produkte kommen mit Name, Marke, Größe und Foto aus **Open Food Facts** (kostenlos, ohne Anmeldung).
   Unbekannte Barcodes trägst du einmal selbst ein, danach kennt die App sie.
 - Lagerort, Anzahl und Mindesthaltbarkeit (Erinnerung 3 Tage vorher, Hinweis auf der Startseite).
+- **Gekocht:** Im Rezept zieht **„Gekocht – vom Vorrat abziehen“** die Zutaten für die gewählte Personenzahl ab, auch
+  angebrochene Packungen („offen: noch 300 g“). Dafür braucht der Artikel eine Größe, z. B. „500 g“. Was sich nicht
+  umrechnen lässt, zeigt die App zum Antippen; alles lässt sich rückgängig machen.
 - **Kein Doppelkauf:** Steht etwas schon im Vorrat, warnt die Einkaufsliste beim Eintragen; bei Rezepten
   sind vorhandene Zutaten schon abgewählt. In den Einstellungen lässt sich die Warnung auch für die andere
   Person einschalten – sie sieht dann nur Name und Anzahl des betroffenen Artikels, nie den ganzen Vorrat.

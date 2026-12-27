@@ -81,7 +81,7 @@ const LOCAL_DEFAULTS = {
   blocks: { kind: 'cat', category: '', owner: 0, color_by: 'person', repeat: 'none', remind: 'none', note: '', task_id: 0 },
   categories: { color: '#0D9488' },
   recipes: { diet: 'vegetarisch', meals: ['mittag', 'abend'], time: 30, kcal: 0, kid: 0, ing: [], steps: [], source: 'own' },
-  pantry: { name: '', brand: '', size: '', ean: '', qty: 1, place: 'Vorrat', mhd: '', image: '', category: 'Vorrat' },
+  pantry: { name: '', brand: '', size: '', ean: '', qty: 1, used: 0, place: 'Vorrat', mhd: '', image: '', category: 'Vorrat' },
 };
 /* Wartende Neuanlage zu einer vorläufigen (negativen) ID finden */
 function queuedCreate(tmp) {
@@ -105,6 +105,7 @@ function applyLocal(action, body) {
     const id = +body.item.id || 0;
     if (id) {
       const x = list(body.table).find((i) => +i.id === id);
+      if (x && body.table === 'pantry' && body.item.qty !== undefined && body.item.used === undefined && body.item.qty < +x.qty) x.used = 0;
       if (x) Object.assign(x, body.item, { updated_at: stamp });
       if (body.item.done_once) { const b = plannedBlock({ id }); if (b) Object.assign(b, { done: 1, task_id: 0 }); }
       if (id < 0) {
@@ -953,6 +954,7 @@ function recipeDetail() {
   <div class="row-between" style="margin:16px 2px 6px"><b>Zutaten</b><span class="hint">Haken weg = habe ich schon</span></div>
   <div class="list rz-ing">${r.ing.map((x, i) => `<label class="li"><input type="checkbox" class="check" data-rzing="${i}" ${UI.rzOff.has(i) ? '' : 'checked'}><span class="grow name">${h(x.n)}</span>${ingHave(x) ? '<span class="rtag" style="background:var(--primary-bg);color:var(--primary)">im Vorrat</span>' : ''}<span class="amount">${h(fmtAmount(x.q, x.u, p))}</span></label>`).join('')}</div>
   <button class="btn primary block rz-go" data-rz="toShop" ${n ? '' : 'disabled'} style="margin-top:12px"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.5 12h12L22 7H6"/></svg>${n} ${n === 1 ? 'Zutat' : 'Zutaten'} auf die Einkaufsliste</button>
+  ${pantryMine() ? `<button class="btn block" data-rz="cooked" style="margin-top:8px"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>${UI.cooked ? 'Gekocht – Abzug ansehen' : 'Gekocht – vom Vorrat abziehen'}</button>` : ''}
   <button class="btn block" data-rz="plan" style="margin-top:8px"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Im Kalender einplanen</button>
   ${(r.steps || []).length ? `<div class="section-title" style="margin-top:18px">Zubereitung</div><ol class="card rz-steps">${r.steps.map((st) => `<li>${h(st)}</li>`).join('')}</ol>` : ''}
   ${r.own ? `<div class="btns" style="margin-top:12px"><button class="btn" data-rz="edit">Bearbeiten</button><button class="btn danger" data-rz="del">Löschen</button></div>` : ''}
@@ -969,7 +971,8 @@ async function openRecipe(id, back) {
     catch (e) { toast(e.offline ? 'Dieses Rezept braucht beim ersten Öffnen Internet.' : e.message); UI.rzView = from; return render(); }
     if (UI.rzView !== 'detail' || UI.rzCur?.id !== id) return;
   }
-  UI.rzCur = r;
+  r = withStock(r);
+  UI.rzCur = r; UI.cooked = null;
   UI.rzBack = from;
   UI.rzPersons = UI.rz.persons;
   UI.rzOff = new Set(r.ing.map((x, i) => (x.p || ingHave(x) ? i : -1)).filter((i) => i >= 0));
@@ -1039,6 +1042,7 @@ async function recipeAction(act, v, el) {
     }
     case 'ai': return recipeAi();
     case 'cook': return openCook();
+    case 'cooked': return recipeCooked();
     case 'cookGo': return recipeAi(UI.cookRun);
     case 'saveAi': return recipeSaveAi();
     case 'new': return openRecipeForm();
@@ -1084,6 +1088,128 @@ async function recipeAi(cook = null) {
     else { UI.rzView = 'browse'; if (route() === 'rezepte') setTimeout(openCook); }
   } finally { UI.rzBusy = false; render(); }
 }
+/* ---------- Gekocht: verbrauchte Mengen vom Vorrat abziehen ---------- */
+const stockMap = () => JSON.parse(localStorage.getItem('rzStock') || '{}');
+const withStock = (r) => { const m = stockMap()[r.id]; return m && r.ing ? { ...r, ing: r.ing.map((x) => (m[x.n] ? { ...x, s: m[x.n] } : x)) } : r; };
+/* „500 g“, „1,5 l“, „6 x 330 ml“, „10 Stück“ → Menge einer Packung */
+function packSize(size) {
+  const m = String(size || '').toLowerCase().match(/(?:(\d+)\s*[x×*]\s*)?(\d+(?:[.,]\d+)?)\s*(kg|g|ml|cl|dl|l|stk|stück|st|eier|er)(?![a-zäöü])/);
+  if (!m) return null;
+  let n = /^\d{1,3}\.\d{3}$/.test(m[2]) && (m[3] === 'g' || m[3] === 'ml') ? +m[2].replace('.', '') : parseFloat(m[2].replace(',', '.'));
+  n *= (+m[1] || 1) * ({ kg: 1000, l: 1000, cl: 10, dl: 100 }[m[3]] || 1);
+  return n > 0 ? { n, dim: ['g', 'kg'].includes(m[3]) ? 'g' : ['ml', 'cl', 'dl', 'l'].includes(m[3]) ? 'ml' : 'st' } : null;
+}
+/* Wie viele Packungen dieses Artikels sind das? null = lässt sich nicht umrechnen */
+function packsFor(q, u, item, avail) {
+  const p = packSize(item.size), unit = String(u || '').replace(/^Dosen$/, 'Dose').replace(/^Scheiben$/, 'Scheibe');
+  if (unit === 'Dose' || unit === 'Rolle' || unit === 'Bund') return q;
+  const amount = { g: q, ml: q, EL: q * 15, TL: q * 5 }[unit];
+  if (amount !== undefined) return p && p.dim !== 'st' ? amount / p.n : null; // g und ml gelten hier als gleich
+  if (unit === 'Stk.' || unit === '') {
+    if (p) return p.dim === 'st' ? q / p.n : null;
+    return q <= avail ? q : null; // ohne Größe: 1 Stück = 1 im Vorrat, aber nur, wenn das aufgeht
+  }
+  return null;
+}
+const packsLeft = (x) => Math.max(0, +x.qty - (+x.used || 0) / 1000);
+function toPacks(left) {
+  let qty = Math.ceil(left), used = Math.round((qty - left) * 1000);
+  if (used >= 990) { qty--; used = 0; } // Rundungsreste sind leer
+  return { qty: Math.max(0, qty), used: qty > 0 ? used : 0 };
+}
+/* Rest der offenen Packung, z. B. „offen: noch 300 g“ */
+function openText(x) {
+  if (!+x.used || +x.qty <= 0) return '';
+  const p = packSize(x.size), left = 1 - x.used / 1000;
+  return p ? `offen: noch ${fmtAmount(p.n * left, p.dim === 'st' ? 'Stk.' : p.dim, 1)}` : `offen: noch ca. ${Math.round(left * 100)} %`;
+}
+function cookPlan(r, persons) {
+  const left = new Map(), rows = [], unclear = [], missing = [];
+  r.ing.forEach((x, i) => {
+    const q = x.q * persons;
+    if (x.u === 'Prise' || x.u === 'Prisen') return;
+    if (!ingHave(x) || (UI.rzOff && !UI.rzOff.has(i))) { if (!x.p) missing.push(x.n); return; } // angehakt = nicht im Haus
+    const cands = [...new Set([...haveList().filter((p) => +p.id === +x.s), ...inStock(x.n).sort((a, b) => (+b.used > 0) - (+a.used > 0) || cmp(a.mhd || '9999', b.mhd || '9999'))])];
+    let need = 1, hit = false; // Anteil der Zutat, der noch abzuziehen ist
+    for (const c of cands) {
+      const have = left.get(+c.id) ?? packsLeft(c);
+      const packs = q > 0 ? packsFor(q * need, x.u, c, have) : null;
+      if (packs === null) continue;
+      hit = true;
+      if (have <= 0) continue;
+      const take = Math.min(packs, have);
+      left.set(+c.id, have - take);
+      rows.push({ id: +c.id, name: x.n, amount: fmtAmount(x.q * need * (packs ? take / packs : 0), x.u, persons) });
+      need *= 1 - take / packs;
+      if (need < 0.01) break;
+    }
+    if (!hit) unclear.push({ id: +cands[0].id, name: x.n, amount: q > 0 ? fmtAmount(x.q, x.u, persons) : '' });
+  });
+  return { left, rows, unclear, missing };
+}
+async function recipeCooked() {
+  if (UI.cooked) return openCooked();
+  if (UI.cookBusy) return;
+  UI.cookBusy = true;
+  try {
+    const p = cookPlan(UI.rzCur, UI.rzPersons);
+    if (!p.rows.length && !p.unclear.length) return toast('Keine Zutat davon ist im Vorrat');
+    const c = { name: UI.rzCur.name, rows: p.rows, unclear: p.unclear, missing: p.missing, before: {} };
+    UI.cooked = c;
+    for (const [id, left] of p.left) {
+      const x = pantry().find((i) => +i.id === id);
+      const before = { qty: +x.qty, used: +x.used || 0 };
+      if (!await save('pantry', { id, ...toPacks(left) })) { c.failed = true; break; }
+      c.before[id] = before;
+    }
+    if (c.failed && !Object.keys(c.before).length) { UI.cooked = null; return; }
+    render();
+    openCooked();
+  } finally { UI.cookBusy = false; }
+}
+function openCooked() {
+  const c = UI.cooked;
+  openSheet(`<div class="inner"><div class="grip"></div>
+    <div class="sheet-head"><button type="button" id="ckUndo" style="color:var(--red)">Rückgängig</button><h2>Guten Appetit!</h2><button type="button" data-close class="save">Fertig</button></div>
+    <div id="ckDone" class="stack"></div></div>`);
+  const draw = () => {
+    const find = (id) => pantry().find((x) => +x.id === +id);
+    const by = new Map();
+    c.rows.filter((r) => c.before[r.id]).forEach((r) => by.set(r.id, [...(by.get(r.id) || []), r]));
+    $('#ckDone').innerHTML = `
+    ${c.failed ? '<p class="error">Nicht alles konnte abgezogen werden. Bitte prüfe den Vorrat.</p>' : ''}
+    ${by.size ? `<div><b>Vom Vorrat abgezogen</b><div class="list" style="margin-top:6px">${[...by].map(([id, rs]) => {
+      const x = find(id);
+      if (!x) return '';
+      const now = +x.qty <= 0 ? 'aufgebraucht' : [`noch ${+x.qty}×`, openText(x)].filter(Boolean).join(', ');
+      return `<div class="li p-row"><span class="p-txt grow"><span class="name">${h(x.name)}</span><span class="meta">− ${h(rs.map((r) => r.amount).join(', '))} · ${h(now)}</span></span><button type="button" class="btn sm" data-fix="${id}" aria-label="${h(x.name)} korrigieren">Ändern</button></div>`;
+    }).join('')}</div></div>` : ''}
+    ${c.unclear.length ? `<div><b>Hier war die Menge unklar</b><div class="list" style="margin-top:6px">${c.unclear.map((r, i) => {
+      const x = find(r.id);
+      return !x ? '' : `<div class="li p-row"><span class="p-txt grow"><span class="name">${h(x.name)}</span><span class="meta">${r.amount ? `gebraucht: ${h(r.amount)} · ` : ''}noch ${+x.qty}×</span></span>${r.done ? '<span class="rtag">abgezogen</span>' : `<button type="button" class="btn sm" data-one="${i}" ${+x.qty > 0 ? '' : 'disabled'}>1 ist leer</button>`}</div>`;
+    }).join('')}</div><span class="hint">Trägst du im Vorrat die Packungsgröße ein, klappt es nächstes Mal von selbst.</span></div>` : ''}
+    ${c.missing.length ? `<span class="hint">Nicht abgezogen, weil angehakt oder nicht im Vorrat: ${h(c.missing.join(', '))}</span>` : ''}`;
+  };
+  draw();
+  $('#ckUndo').addEventListener('click', async (ev) => {
+    ev.target.disabled = true;
+    for (const [id, b] of Object.entries(c.before)) {
+      if (!await save('pantry', { id: +id, ...b })) { ev.target.disabled = false; return; }
+      delete c.before[id];
+    }
+    UI.cooked = null; sheet.close(); render(); toast('Rückgängig gemacht – der Vorrat ist wie vorher');
+  });
+  $('#ckDone').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('[data-fix],[data-one]');
+    if (!b) return;
+    if (b.dataset.fix) return openPantryForm(pantry().find((x) => +x.id === +b.dataset.fix));
+    b.disabled = true;
+    const r = c.unclear[+b.dataset.one], x = pantry().find((i) => +i.id === r.id), before = { qty: +x.qty, used: +x.used || 0 };
+    if (await save('pantry', { id: r.id, qty: Math.max(0, +x.qty - 1) })) { c.before[r.id] ??= before; r.done = true; }
+    draw();
+  });
+}
+
 /* Aus dem Vorrat kochen: auswählen, was weg soll, der Rest darf mit hinein */
 const cookItems = () => pantry().filter((x) => +x.qty > 0 && !['Drogerie', 'Haushalt'].includes(x.category));
 UI.cook = { time: 30, strict: false, wish: '', use: null, ...JSON.parse(localStorage.getItem('cook') || '{}') };
@@ -1146,7 +1272,12 @@ async function recipeSaveAi() {
     const saved = [...S.recipes].sort((a, b) => b.id - a.id).find((x) => x.name === r.name);
     if (saved) await mutate('favorite', { ref: 'r' + saved.id, on: true });
     delete UI.rzAi[r.id];
-    if (saved) { UI.rzCur = { ...saved, id: 'r' + saved.id, dbId: saved.id, own: true, kid: !!+saved.kid }; }
+    if (saved) {
+      // Welcher Vorrats-Artikel gemeint ist, bleibt privat auf diesem Gerät
+      const map = stockMap(), m = Object.fromEntries(r.ing.filter((x) => x.s).map((x) => [x.n, x.s]));
+      if (Object.keys(m).length) { map['r' + saved.id] = m; localStorage.setItem('rzStock', JSON.stringify(map)); }
+      UI.rzCur = withStock({ ...saved, id: 'r' + saved.id, dbId: saved.id, own: true, kid: !!+saved.kid });
+    }
     toast('Rezept gespeichert und gemerkt ♥');
     render();
   } catch (e) { toast(e.message.includes('Internet') ? 'Zum Speichern braucht die App Internet.' : e.message); }
@@ -2572,7 +2703,7 @@ function pantryList() {
   ${empty.length ? `<div class="section-title">Aufgebraucht (${empty.length})</div><div class="list">${empty.map(pantryEmptyRow).join('')}</div>` : ''}`;
 }
 function pantryRow(x) {
-  const meta = [x.brand, x.place, x.size, x.mhd ? 'MHD ' + mhdText(x.mhd) : ''].filter(Boolean).join(' · ');
+  const meta = [openText(x), x.brand, x.place, openText(x) ? '' : x.size, x.mhd ? 'MHD ' + mhdText(x.mhd) : ''].filter(Boolean).join(' · ');
   return `<div class="li p-row">
     <button class="grow p-open" data-act="pOpen" data-id="${x.id}">${pThumb(x)}<span class="p-txt"><span class="name">${h(x.name)}</span><span class="meta ${mhdSoon(x) ? 'overdue' : ''}">${h(meta)}</span></span></button>
     <span class="p-step"><button data-act="pq" data-id="${x.id}" data-v="-1" aria-label="${h(x.name)}: eins weniger">−</button><b>${+x.qty}</b><button data-act="pq" data-id="${x.id}" data-v="1" aria-label="${h(x.name)}: eins mehr">+</button></span>
@@ -2621,6 +2752,7 @@ function openPantryForm(item = null, draft = {}) {
     </div></div>
     ${ex ? `<div class="card p-soon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg><span><b>Schon ${+ex.qty}× im Vorrat</b> (${h(ex.place)}${ex.mhd ? ', MHD ' + mhdText(ex.mhd) : ''}) – Speichern zählt dazu.</span></div>` : ''}
     <div class="row-between"><b>${edit ? 'Anzahl' : 'Anzahl hinzufügen'}</b><span class="p-step big"><button type="button" data-q="-1" aria-label="eins weniger">−</button><b id="pQty">${qty}</b><button type="button" data-q="1" aria-label="eins mehr">+</button></span></div>
+    ${edit && qty > 0 ? `<label class="field"><span>Angebrochene Packung</span><select name="used">${opts({ 0: 'Keine, alle voll', 250: 'noch etwa drei Viertel', 500: 'noch etwa die Hälfte', 750: 'noch etwa ein Viertel', ...(+d.used && ![250, 500, 750].includes(+d.used) ? { [+d.used]: openText(d).replace('offen: ', '') } : {}) }, +d.used || 0)}</select></label>` : ''}
     <div class="field"><span>Lagerort</span><div class="rz-wrap" role="radiogroup" aria-label="Lagerort">${PLACES.map((p) => `<label class="rz-chip check-chip"><input type="radio" name="place" value="${h(p)}" ${(ex ? ex.place : d.place) === p ? 'checked' : ''}>${h(p)}</label>`).join('')}</div></div>
     <div class="row"><label class="field"><span>Haltbar bis (MHD)</span><input type="date" name="mhd" value="${h(d.mhd)}"></label>
       <label class="field"><span>Abteilung (Einkaufsliste)</span><select name="category">${listOpts(CATEGORIES, CATEGORIES.includes(d.category) ? d.category : 'Vorrat')}</select></label></div>
@@ -2637,7 +2769,10 @@ function openPantryForm(item = null, draft = {}) {
     const fields = { name, brand: fd.get('brand'), size: fd.get('size'), ean: String(fd.get('ean') || '').replace(/\D/g, ''), place: fd.get('place') || 'Vorrat', mhd: fd.get('mhd') || '', category: fd.get('category'), image: fd.get('image') || '' };
     const same = !edit && (fields.ean ? pantry().find((x) => x.ean === fields.ean) : pantry().find((x) => x.name.toLowerCase() === name.toLowerCase() && x.place === fields.place));
     let ok;
-    if (edit) ok = await save('pantry', { id: item.id, ...fields, qty: n });
+    if (edit) {
+      const used = +(fd.get('used') ?? (item.used || 0)), changed = used !== (+item.used || 0);
+      ok = await save('pantry', { id: item.id, ...fields, qty: n, ...(n === 0 ? { used: 0 } : changed ? { used } : {}) });
+    }
     else if (same) {
       const mhd = [same.mhd, fields.mhd].filter(Boolean).sort()[0] || '';
       ok = await save('pantry', { id: same.id, ...fields, mhd, qty: Math.max(0, +same.qty) + n });
@@ -2797,13 +2932,13 @@ function showLast(html) {
   el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop');
 }
 async function onScan(code, sess) {
-  const ex = pantry().find((x) => x.ean === code);
+  const ex = pantry().find((x) => x.ean === code), u0 = +ex?.used || 0;
   if (UI.scanMode === 'out') {
     if (!ex || +ex.qty <= 0) { scanFeedback(false); showLast(`<span class="ico-miss">!</span><span class="grow"><b>${ex ? h(ex.name) + ' ist schon aufgebraucht' : 'Nicht im Vorrat'}</b><small>${ex ? '' : 'Barcode ' + code}</small></span>`); return; }
     const q = +ex.qty - 1;
     scanFeedback();
     await save('pantry', { id: ex.id, qty: q });
-    showLast(`${pThumb(ex)}<span class="grow"><b>${h(ex.name)}</b><small>${q ? `Noch ${q}× im Vorrat` : 'Aufgebraucht'}</small></span>${q ? `<button type="button" class="link" data-undo="${ex.id}:${q + 1}">Rückgängig</button>` : `<button type="button" class="link" data-toshop="${ex.id}">Auf die Liste</button>`}`);
+    showLast(`${pThumb(ex)}<span class="grow"><b>${h(ex.name)}</b><small>${q ? `Noch ${q}× im Vorrat` : 'Aufgebraucht'}</small></span>${q ? `<button type="button" class="link" data-undo="${ex.id}:${q + 1}:${u0}">Rückgängig</button>` : `<button type="button" class="link" data-toshop="${ex.id}">Auf die Liste</button>`}`);
     bindLast();
     return;
   }
@@ -2811,7 +2946,7 @@ async function onScan(code, sess) {
     const q = Math.max(0, +ex.qty) + 1;
     scanFeedback();
     await save('pantry', { id: ex.id, qty: q });
-    showLast(`${pThumb(ex)}<span class="grow"><b>${h(ex.name)}</b><small>Jetzt ${q}× im Vorrat</small></span><button type="button" class="link" data-undo="${ex.id}:${q - 1}">Rückgängig</button>`);
+    showLast(`${pThumb(ex)}<span class="grow"><b>${h(ex.name)}</b><small>Jetzt ${q}× im Vorrat</small></span><button type="button" class="link" data-undo="${ex.id}:${q - 1}:${u0}">Rückgängig</button>`);
     bindLast();
     return;
   }
@@ -2827,7 +2962,7 @@ function bindLast() {
   const el = $('#scanLast');
   el.onclick = async (ev) => {
     const u = ev.target.closest('[data-undo]'), t = ev.target.closest('[data-toshop]');
-    if (u) { const [id, q] = u.dataset.undo.split(':'); await save('pantry', { id: +id, qty: +q }); el.hidden = true; toast('Rückgängig gemacht'); }
+    if (u) { const [id, q, used] = u.dataset.undo.split(':'); await save('pantry', { id: +id, qty: +q, used: +used }); el.hidden = true; toast('Rückgängig gemacht'); }
     if (t) { await pantryToShop(+t.dataset.toshop); el.hidden = true; }
   };
 }

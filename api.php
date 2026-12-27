@@ -37,9 +37,10 @@ const TABLES = [
     ],
     // Favoriten: „b12“ = eingebautes Rezept, „r<id>“ = eigenes Rezept
     'favorites' => ['ref' => 'text'],
-    // Vorrat: nur für eine Person sichtbar (siehe pantryOwner). qty = Anzahl Packungen
+    // Vorrat: nur für eine Person sichtbar (siehe pantryOwner). qty = Anzahl Packungen,
+    // used = wie viel von der angebrochenen Packung schon weg ist (in Tausendstel, 0 = alle voll)
     'pantry' => [
-        'name' => 'text', 'brand' => 'text', 'size' => 'text', 'ean' => 'ean', 'qty' => 'int',
+        'name' => 'text', 'brand' => 'text', 'size' => 'text', 'ean' => 'ean', 'qty' => 'int', 'used' => 'int',
         'place' => ['Kühlschrank', 'Vorrat', 'Tiefkühl', 'Keller'], 'mhd' => 'date', 'image' => 'image', 'category' => 'text',
     ],
 ];
@@ -55,7 +56,7 @@ const DEFAULTS = [
     'categories' => ['name' => '', 'color' => '#0D9488'],
     'recipes' => ['name' => '', 'diet' => 'vegetarisch', 'meals' => ['mittag', 'abend'], 'time' => 30, 'kcal' => 0, 'kid' => 0, 'ing' => [], 'steps' => [], 'source' => 'own'],
     'favorites' => ['ref' => ''],
-    'pantry' => ['name' => '', 'brand' => '', 'size' => '', 'ean' => '', 'qty' => 1, 'place' => 'Vorrat', 'mhd' => '', 'image' => '', 'category' => 'Vorrat'],
+    'pantry' => ['name' => '', 'brand' => '', 'size' => '', 'ean' => '', 'qty' => 1, 'used' => 0, 'place' => 'Vorrat', 'mhd' => '', 'image' => '', 'category' => 'Vorrat'],
 ];
 const DEFAULT_CATEGORIES = [
     ['Haushalt', '#0D9488'], ['Arbeit', '#475569'], ['Familie', '#CA8A04'], ['Sport', '#16A34A'], ['Freizeit', '#DB2777'], ['Erholung', '#0284C7'],
@@ -885,7 +886,7 @@ function aiRecipes(array $f, int $me): array
     if ($stock) {
         $lines = [];
         foreach ($stock as $n => $x) {
-            $lines[] = "$n: " . implode(', ', array_filter([$x['name'], $x['brand'] ?? '', (int)$x['qty'] . ' Packung(en)' . (($x['size'] ?? '') !== '' ? ' zu je ' . $x['size'] : ''),
+            $lines[] = "$n: " . implode(', ', array_filter([$x['name'], $x['brand'] ?? '', (int)$x['qty'] . ' Packung(en)' . (($x['size'] ?? '') !== '' ? ' zu je ' . $x['size'] : '') . (!empty($x['used']) ? ', eine davon angebrochen (noch ca. ' . (int)round(100 - $x['used'] / 10) . ' %)' : ''),
                 ($x['mhd'] ?? '') !== '' ? 'haltbar bis ' . $x['mhd'] : '', $x['must'] ? 'SOLL VERBRAUCHT WERDEN' : '']));
         }
         $ask .= "Koche mit dem, was die Familie zu Hause hat. Vorrat (Nummer: Artikel):\n" . implode("\n", $lines) . "\n\n";
@@ -1378,6 +1379,8 @@ function route(string $action, array $body, callable $post): array
             if ($id) {
                 $old = kjson("$table/$id");
                 if (!$old) fail('Eintrag nicht gefunden', 404);
+                // Eine Packung weniger: Das war die angebrochene
+                if ($table === 'pantry' && isset($data['qty']) && !isset($data['used']) && $data['qty'] < (int)$old['qty']) $data['used'] = 0;
                 $next = array_merge($old, $data, ['updated_at' => now()]);
                 if ($table === 'blocks') syncBlockTask($next, $me, $old);
                 if ($table === 'tasks' && !empty($input['done_once'])) finishPlanned($id); // wiederkehrend: für diesmal geschafft
