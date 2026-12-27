@@ -751,10 +751,17 @@ function recipeCard(r) {
     <button class="rz-body" data-rz="open" data-v="${h(r.id)}">
       <b>${h(r.name)}</b>
       <span class="meta">${+r.kcal ? `${r.kcal} kcal/Portion · ` : ''}${+r.time ? `${r.time} Min.` : (r.cat || '')}</span>
-      <span class="rz-tags"><span class="rz-diet" style="--bc:${dietColor(r.diet)}">${dietName(r.diet)}</span>${r.source === 'ai' ? '<span class="rz-ai">KI</span>' : ''}${r.own && r.source !== 'ai' ? '<span class="rz-ai">Eigenes</span>' : ''}<span class="muted">${r.ing ? r.ing.length : r.n} Zutaten</span>${likers(r.id)}</span>
+      <span class="rz-tags"><span class="rz-diet" style="--bc:${dietColor(r.diet)}">${dietName(r.diet)}</span>${r.source === 'ai' ? '<span class="rz-ai">KI</span>' : ''}${r.own && r.source !== 'ai' ? '<span class="rz-ai">Eigenes</span>' : ''}<span class="muted">${r.ing ? r.ing.length : r.n} Zutaten</span>${likers(r.id)}</span>${stockLine(r)}
     </button>
     ${UI.rzAi[r.id] ? '' : `<button class="rz-fav ${fav ? 'on' : ''}" data-rz="fav" data-v="${h(r.id)}" aria-pressed="${fav}" aria-label="${h(r.name)} ${fav ? 'nicht mehr merken' : 'merken'}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l8.8 8.8 8.8-8.8a5.5 5.5 0 0 0 0-7.8z"/></svg></button>`}
   </div>`;
+}
+/* Zutat da? Bei „Aus dem Vorrat kochen“ nennt die KI den Artikel selbst (x.s) */
+const ingHave = (x) => (!!x.s && haveList().some((p) => +p.id === +x.s && +p.qty > 0)) || inStock(x.n).length > 0;
+function stockLine(r) {
+  if (!r.ing?.some((x) => x.s)) return '';
+  const miss = r.ing.filter((x) => !x.p && !ingHave(x)).map((x) => x.n);
+  return `<span class="rz-stock ${miss.length ? 'miss' : ''}">${miss.length ? `Es ${miss.length === 1 ? 'fehlt' : 'fehlen'}: ${h(miss.join(', '))}` : '✓ Alles im Vorrat'}</span>`;
 }
 const aiReady = () => S.ai?.sdk && S.ai?.key;
 function viewRecipes() {
@@ -877,23 +884,25 @@ function recipeFilter() {
   <button class="btn primary block rz-go" data-rz="go"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>${f.count} Vorschläge anzeigen</button>
   <p class="hint" style="text-align:center;margin:8px 0 0">${n} passende Rezepte in der Sammlung</p>
   ${aiReady() ? `<button class="btn block rz-aibtn" data-rz="ai"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>Neue Ideen von der KI</button>`
-    : `<p class="hint" style="text-align:center">KI-Vorschläge: <button class="link" data-act="settings">in den Einstellungen einrichten</button></p>`}`;
+    : `<p class="hint" style="text-align:center">KI-Vorschläge: <button class="link" data-act="settings">in den Einstellungen einrichten</button></p>`}
+  ${pantryMine() && cookItems().length ? `<button class="btn block rz-aibtn" data-rz="cook"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/></svg>Aus dem Vorrat kochen</button>` : ''}`;
 }
 function recipeResults() {
-  const f = UI.rz;
-  const chips = [dietName(f.diet), `${f.persons} ${f.persons === 1 ? 'Person' : 'Personen'}`, `≤ ${f.kcal} kcal/${f.per === 'portion' ? 'Portion' : 'Gericht'}`,
+  const f = UI.rz, ck = UI.rzFromAi && UI.cookRun;
+  const chips = ck ? ['Aus dem Vorrat', dietName(f.diet), `${f.persons} ${f.persons === 1 ? 'Person' : 'Personen'}`, ck.time ? `≤ ${ck.time} Min.` : '', ck.strict ? 'Nichts dazukaufen' : 'Bis 3 Zutaten dazu', ck.wish].filter(Boolean) : [dietName(f.diet), `${f.persons} ${f.persons === 1 ? 'Person' : 'Personen'}`, `≤ ${f.kcal} kcal/${f.per === 'portion' ? 'Portion' : 'Gericht'}`,
     f.meals.map((m) => MEAL_NAMES[m]).join(', '), f.time ? `≤ ${f.time} Min.` : '', f.kid ? 'Kinderfreundlich' : ''].filter(Boolean);
   const list = UI.rzResults;
   const busy = UI.rzBusy;
-  return `<div class="rz-top"><button class="link rz-back" data-rz="back" data-v="filter"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>Filter</button>
+  return `<div class="rz-top"><button class="link rz-back" ${ck ? 'data-act="pantry"' : 'data-rz="back" data-v="filter"'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>${ck ? 'Vorrat' : 'Filter'}</button>
     <h2>${busy ? 'KI denkt nach …' : UI.rzFromAi ? `${list.length} KI-Vorschläge` : `${list.length} Vorschläge`}</h2>
-    <button class="btn sm" data-rz="${UI.rzFromAi ? 'ai' : 'go'}" ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Neue</button></div>
+    <button class="btn sm" data-rz="${ck ? 'cookGo' : UI.rzFromAi ? 'ai' : 'go'}" ${busy ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Neue</button></div>
   <div class="rz-chips">${chips.map((c) => `<span>${h(c)}</span>`).join('')}</div>
-  ${busy ? `<div class="card rz-busy"><span class="spinner" aria-hidden="true"></span><div><b>Die KI denkt sich Rezepte aus …</b><div class="muted">Das dauert meist 20–60 Sekunden.</div></div></div>` : ''}
+  ${busy ? `<div class="card rz-busy"><span class="spinner" aria-hidden="true"></span><div><b>${ck ? 'Die KI schaut, was sich aus eurem Vorrat kochen lässt …' : 'Die KI denkt sich Rezepte aus …'}</b><div class="muted">Das dauert meist 20–60 Sekunden.</div></div></div>` : ''}
   <div class="stack" style="gap:10px">${list.map((r) => recipeCard(r)).join('')}</div>
   ${!busy && !list.length ? emptyState('basket', 'Nichts Passendes gefunden', 'Lockere die Filter etwas, z. B. Kalorien oder Zeit.') : ''}
   ${!busy && !UI.rzFromAi && UI.rzPool < f.count ? `<p class="hint" style="text-align:center">Nur ${UI.rzPool} Rezepte in der Sammlung passen.</p>` : ''}
   ${!busy && aiReady() && !UI.rzFromAi ? `<button class="btn block rz-aibtn" data-rz="ai" style="margin-top:12px"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/></svg>${f.count} Vorschläge von der KI</button>` : ''}
+  ${!busy && ck ? '<button class="btn block rz-aibtn" data-rz="cook">Auswahl ändern</button>' : ''}
   ${!busy && UI.rzFromAi ? `<button class="btn block" data-rz="go" style="margin-top:12px">Zurück zur Rezeptsammlung</button>` : ''}`;
 }
 function recipeFavs() {
@@ -942,7 +951,7 @@ function recipeDetail() {
     <div class="card rz-kcal">${+r.kcal ? `<b>${r.kcal} kcal</b><small>pro Portion · ${r.kcal * p} kcal gesamt</small>` : '<b>– kcal</b><small>keine Angabe</small>'}</div>
   </div>
   <div class="row-between" style="margin:16px 2px 6px"><b>Zutaten</b><span class="hint">Haken weg = habe ich schon</span></div>
-  <div class="list rz-ing">${r.ing.map((x, i) => `<label class="li"><input type="checkbox" class="check" data-rzing="${i}" ${UI.rzOff.has(i) ? '' : 'checked'}><span class="grow name">${h(x.n)}</span>${inStock(x.n).length ? '<span class="rtag" style="background:var(--primary-bg);color:var(--primary)">im Vorrat</span>' : ''}<span class="amount">${h(fmtAmount(x.q, x.u, p))}</span></label>`).join('')}</div>
+  <div class="list rz-ing">${r.ing.map((x, i) => `<label class="li"><input type="checkbox" class="check" data-rzing="${i}" ${UI.rzOff.has(i) ? '' : 'checked'}><span class="grow name">${h(x.n)}</span>${ingHave(x) ? '<span class="rtag" style="background:var(--primary-bg);color:var(--primary)">im Vorrat</span>' : ''}<span class="amount">${h(fmtAmount(x.q, x.u, p))}</span></label>`).join('')}</div>
   <button class="btn primary block rz-go" data-rz="toShop" ${n ? '' : 'disabled'} style="margin-top:12px"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.5 12h12L22 7H6"/></svg>${n} ${n === 1 ? 'Zutat' : 'Zutaten'} auf die Einkaufsliste</button>
   <button class="btn block" data-rz="plan" style="margin-top:8px"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Im Kalender einplanen</button>
   ${(r.steps || []).length ? `<div class="section-title" style="margin-top:18px">Zubereitung</div><ol class="card rz-steps">${r.steps.map((st) => `<li>${h(st)}</li>`).join('')}</ol>` : ''}
@@ -963,7 +972,7 @@ async function openRecipe(id, back) {
   UI.rzCur = r;
   UI.rzBack = from;
   UI.rzPersons = UI.rz.persons;
-  UI.rzOff = new Set(r.ing.map((x, i) => (x.p || inStock(x.n).length ? i : -1)).filter((i) => i >= 0));
+  UI.rzOff = new Set(r.ing.map((x, i) => (x.p || ingHave(x) ? i : -1)).filter((i) => i >= 0));
   UI.rzView = 'detail';
   render();
   window.scrollTo(0, 0);
@@ -1029,6 +1038,8 @@ async function recipeAction(act, v, el) {
       return openForm('termin', null, { title: `Kochen: ${r.name}`, date: today(), start_time: time, note: `Für ${UI.rzPersons} Personen` });
     }
     case 'ai': return recipeAi();
+    case 'cook': return openCook();
+    case 'cookGo': return recipeAi(UI.cookRun);
     case 'saveAi': return recipeSaveAi();
     case 'new': return openRecipeForm();
     case 'edit': return openRecipeForm(UI.rzCur);
@@ -1054,21 +1065,77 @@ async function recipeToShop() {
   location.hash = '#einkauf';
   toast(`${items.length} ${items.length === 1 ? 'Zutat' : 'Zutaten'} für „${r.name}“ auf der Einkaufsliste`);
 }
-async function recipeAi() {
+async function recipeAi(cook = null) {
   if (UI.rzBusy) return;
   if (!navigator.onLine) return toast('Für KI-Vorschläge braucht die App Internet.');
   const f = UI.rz;
+  UI.cookRun = cook;
   UI.rzBusy = true; UI.rzView = 'results'; UI.rzResults = []; UI.rzFromAi = true;
+  if (cook && route() !== 'rezepte') location.hash = '#rezepte';
   render(); window.scrollTo(0, 0);
   try {
-    const res = await api('ai_recipes', { filter: { ...f, avoid: [...Object.values(UI.rzAi).map((r) => r.name)].slice(-20) } });
+    const res = await api('ai_recipes', { filter: { ...(cook ? { diet: f.diet, persons: f.persons, count: 3, stock: true, ...cook } : f), avoid: [...Object.values(UI.rzAi).map((r) => r.name)].slice(-20) } });
     res.recipes.forEach((r) => { UI.rzAi[r.id] = r; });
     UI.rzResults = res.recipes;
   } catch (e) {
     toast(e.message);
     UI.rzFromAi = false;
-    pickRecipes();
+    if (!cook) pickRecipes();
+    else { UI.rzView = 'browse'; if (route() === 'rezepte') setTimeout(openCook); }
   } finally { UI.rzBusy = false; render(); }
+}
+/* Aus dem Vorrat kochen: auswählen, was weg soll, der Rest darf mit hinein */
+const cookItems = () => pantry().filter((x) => +x.qty > 0 && !['Drogerie', 'Haushalt'].includes(x.category));
+UI.cook = { time: 30, strict: false, wish: '', use: null, ...JSON.parse(localStorage.getItem('cook') || '{}') };
+function openCook() {
+  const c = UI.cook, f = UI.rz;
+  const items = cookItems().sort((a, b) => cmp(a.mhd || '9999', b.mhd || '9999') || a.name.localeCompare(b.name, 'de'));
+  if (!items.length) return toast('Im Vorrat ist gerade nichts zum Kochen');
+  // Beim ersten Öffnen ist vorausgewählt, was bald abläuft (aber noch nicht abgelaufen ist)
+  const use = new Set(c.use ? c.use.filter((id) => items.some((x) => +x.id === id)) : items.filter((x) => mhdSoon(x) && x.mhd >= today()).map((x) => +x.id));
+  const chip = (on, k, v, label, extra = '') => `<button type="button" class="rz-chip ${on ? 'on' : ''}" data-ck="${k}" data-v="${v}" aria-pressed="${on}">${extra}${label}</button>`;
+  openSheet(`<form novalidate class="cook"><div class="grip"></div>
+    <div class="sheet-head"><button type="button" data-close>Abbrechen</button><h2>Aus dem Vorrat kochen</h2><span style="width:70px"></span></div>
+    <div class="stack" id="ckBody"></div></form>`, async () => {
+    if (!aiReady()) return false;
+    UI.cook = { ...c, wish: $('#ckWish').value.trim(), use: null };
+    localStorage.setItem('cook', JSON.stringify({ time: c.time, strict: c.strict }));
+    recipeAi({ time: c.time, strict: c.strict, wish: UI.cook.wish, use: [...use] });
+    UI.cook.use = [...use];
+    return true;
+  });
+  const draw = () => {
+    const wish = $('#ckWish')?.value ?? c.wish, top = $('.ck-items', sheet)?.scrollTop || 0;
+    $('#ckBody').innerHTML = `
+    <div class="field"><div class="row-between"><span class="flabel">Was soll auf jeden Fall weg?</span><span class="hint">${use.size ? `${use.size} gewählt` : 'KI wählt frei'}</span></div>
+      <div class="rz-wrap ck-items">${items.map((x) => chip(use.has(+x.id), 'use', x.id, h(x.name), x.mhd && diffDays(today(), x.mhd) <= 3 ? `<small class="overdue">${mhdText(x.mhd)}</small>` : '')).join('')}</div>
+      <span class="hint">Alles andere aus dem Vorrat darf auch hinein. Abgelaufenes nur, wenn du es antippst.</span></div>
+    <div class="field"><span>Ernährung</span><div class="rz-grid2">${DIETS.map(([d, l, col]) => chip(f.diet === d, 'diet', d, l, `<i style="background:${col}"></i>`)).join('')}</div></div>
+    <div class="field"><span>Einkaufen</span><div class="rz-grid2">${chip(c.strict, 'strict', 1, 'Nichts dazukaufen')}${chip(!c.strict, 'strict', '', 'Bis 3 Zutaten dazu')}</div>
+      <span class="hint">Salz, Öl und Gewürze setzt die KI voraus.</span></div>
+    <div class="field"><span>Personen</span><div class="stepper"><button type="button" data-ck="pers" data-v="-1" aria-label="Weniger Personen">−</button><b>${f.persons}</b><button type="button" data-ck="pers" data-v="1" aria-label="Mehr Personen">+</button></div></div>
+    <div class="field"><span>Zeit</span><div class="rz-wrap">${[[20, '≤ 20 Min.'], [30, '≤ 30 Min.'], [45, '≤ 45 Min.'], [0, 'Egal']].map(([t, l]) => chip(c.time === t, 'time', t, l)).join('')}</div></div>
+    <label class="field"><span>Worauf habt ihr Lust? (freiwillig)</span><input id="ckWish" maxlength="200" value="${h(wish)}" placeholder="z. B. Auflauf, etwas Scharfes" autocomplete="off"></label>
+    ${aiReady() ? `<button type="submit" class="btn primary block rz-go"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/></svg>3 Rezepte vorschlagen</button>
+      <span class="hint" style="text-align:center">Dafür geht die Liste deiner Lebensmittel an die KI. Eine Suche kostet ein paar Cent.</span>`
+    : '<div class="card"><b>KI noch nicht eingerichtet</b><div class="muted" style="font-size:13px;margin:4px 0 10px">Dafür braucht die App einmalig den KI-Schlüssel und die KI-Bibliothek auf dem Server.</div><button type="button" class="btn" data-ck="setup">Zu den Einstellungen</button></div>'}`;
+    $('.ck-items', sheet).scrollTop = top;
+  };
+  draw();
+  $('form', sheet).addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-ck]');
+    if (!b) return;
+    const v = b.dataset.v;
+    switch (b.dataset.ck) {
+      case 'use': if (!use.delete(+v)) use.add(+v); break;
+      case 'diet': f.diet = v; saveRz(); break;
+      case 'pers': f.persons = Math.max(1, Math.min(12, f.persons + +v)); saveRz(); break;
+      case 'strict': c.strict = !!v; break;
+      case 'time': c.time = +v; break;
+      case 'setup': return openSettings();
+    }
+    draw();
+  });
 }
 async function recipeSaveAi() {
   const r = UI.rzCur;
@@ -1670,6 +1737,7 @@ function bindView(r) {
       case 'pToShop': return pantryToShop(+ds.id);
       case 'pDel': { const x = pantry().find((i) => +i.id === +ds.id); if (x && confirm(`${x.name} aus dem Vorrat löschen?`)) del('pantry', x.id); break; }
       case 'scan': return openScanner();
+      case 'cook': return openCook();
       case 'bd': return budgetAction(ds.v, ds.id);
       case 'pantry': UI.shopTab = 'vorrat'; localStorage.setItem('shopTab', 'vorrat'); location.hash = '#einkauf'; return render();
       case 'notify': await askNotify(); render(); break;
@@ -1743,7 +1811,7 @@ sheet.close = () => {
   if (!sheet.open || sheet.classList.contains('closing')) return;
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return closeSheetNow();
   sheet.classList.add('closing');
-  setTimeout(() => { sheet.classList.remove('closing'); closeSheetNow(); }, 190);
+  sheet.closeT = setTimeout(() => { sheet.classList.remove('closing'); closeSheetNow(); }, 190);
 };
 /* ---------- Zeitbereich mit dem Finger wählen ---------- */
 const SLOT = 30, HOUR_PX = 48, SLOT_PX = HOUR_PX * SLOT / 60;
@@ -1792,6 +1860,8 @@ function bindSelection(tl) {
 }
 
 function openSheet(html, onSubmit) {
+  // Schließt sich das vorige Fenster gerade noch, sofort beenden – sonst nimmt es das neue mit
+  if (sheet.classList.contains('closing')) { clearTimeout(sheet.closeT); closeSheetNow(); }
   sheet.classList.remove('closing');
   document.body.append(toastBox);
   sheet.guard = null;
@@ -1807,7 +1877,7 @@ function openSheet(html, onSubmit) {
 }
 /* Hinweise müssen über dem offenen Fenster liegen, sonst sind sie verdeckt */
 const toastBox = $('#toasts');
-sheet.addEventListener('close', () => { sheet.guard = null; document.body.append(toastBox); });
+sheet.addEventListener('close', () => { if (sheet.open) return; sheet.guard = null; document.body.append(toastBox); });
 sheet.addEventListener('cancel', (ev) => { if (ev.target === sheet && sheet.guard && !sheet.guard()) ev.preventDefault(); });
 
 function defaultType() {
@@ -2487,6 +2557,7 @@ function viewPantry() {
     <div class="rz-wrap" role="group" aria-label="Lagerort">${['Alle', ...PLACES].map((p) => `<button class="rz-chip ${(UI.pPlace || 'Alle') === p ? 'on' : ''}" data-act="pPlace" data-v="${h(p)}" aria-pressed="${(UI.pPlace || 'Alle') === p}">${h(p)}</button>`).join('')}</div>
   </div>
   ${soon.length ? `<div class="card p-soon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg><span><b>${soon.length === 1 ? '1 läuft bald ab' : `${soon.length} laufen bald ab`}:</b> ${soon.slice(0, 4).map((x) => `${h(x.name)} (${mhdText(x.mhd)})`).join(', ')}</span></div>` : ''}
+  ${cookItems().length ? `<button class="card ck-card" data-act="cook"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/></svg><span><b>Aus dem Vorrat kochen</b><small>Die KI schlägt Rezepte mit deinen Zutaten vor</small></span></button>` : ''}
   <div id="pList">${pantryList()}</div>
   <button class="scan-cta" data-act="scan">${SCAN_SVG}Scannen</button>`;
 }

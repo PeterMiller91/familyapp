@@ -52,6 +52,9 @@ Anzahl Vorschläge, Kalorien höchstens (je Portion oder je Gericht), Mahlzeit, 
      Alternativ auf dem Server die Umgebungsvariable `ANTHROPIC_API_KEY` setzen.
 
   Eine KI-Suche kostet je nach Anzahl ein paar Cent. Die Kalorien sind von der KI geschätzt.
+- **Aus dem Vorrat kochen:** Unter **Einkauf → Vorrat** (oder Rezepte → Filter) schlägt die KI drei Rezepte mit den
+  vorhandenen Lebensmitteln vor. Dafür gehen Name, Marke, Menge und Haltbarkeit der Lebensmittel an die KI. Nur für die
+  Person, der der Vorrat gehört.
 
 ### Rezeptkatalog mit Fotos (TheMealDB)
 
