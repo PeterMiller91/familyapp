@@ -32,7 +32,7 @@ Person anpassen und mit **Zeitblöcke einplanen** speichern. Was die andere Pers
 
 ## Kalender im Querformat
 
-Handy im Kalender quer drehen: **Woche** zeigt die sieben Tage nebeneinander mit Uhrzeiten, **Monat** alle Tage mit Uhrzeit
+Handy im Kalender quer drehen oder oben auf den Dreh-Knopf tippen (geht auch mit Drehsperre): **Woche** zeigt die sieben Tage nebeneinander mit Uhrzeiten, **Monat** alle Tage mit Uhrzeit
 und Titel. Passt nicht alles in einen Tag, steht dort z. B. „+2“; Antippen öffnet den Tag. Die Menüleiste ist im Querformat
 ausgeblendet und kommt beim Zurückdrehen wieder.
 

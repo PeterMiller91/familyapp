@@ -862,3 +862,7 @@ body.calwide { --tabs-h: 0px; }
 .cw-cell.today .n b { background: var(--primary); color: #fff; border-radius: 8px; padding: 0 6px; }
 .cw-cell.out > * { opacity: .5; }
 .cw-cell .pill { display: block; flex: none; padding: 0 4px; font-size: 11px; line-height: 15px; border-radius: 4px; font-weight: 600; box-sizing: border-box; }
+.cal-head { display: flex; gap: 8px; }
+@media (max-width: 760px) { .cw-top { gap: 6px; } .cw-top h2 { font-size: 14px; } .cw-top .seg { flex-basis: 216px; min-width: 200px; } }
+.turn svg { width: 22px; height: 22px; stroke-width: 2; }
+.turn.txt { width: auto; padding: 0 14px 0 12px; gap: 6px; font-size: 14px; font-weight: 600; }

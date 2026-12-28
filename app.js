@@ -540,6 +540,7 @@ function render() {
       .slice(0, 14).forEach((el, i) => { el.classList.add('anim'); el.style.setProperty('--i', i); });
   } else app.classList.remove('enter');
   render.last = r;
+  if (r !== 'kalender') turnFree();
   document.body.classList.toggle('calwide', r === 'kalender' && wideCal());
   if (!keepScroll) window.scrollTo(0, 0); else window.scrollTo(0, scroll);
   bindView(r);
@@ -1605,11 +1606,12 @@ function viewCalendar() {
       <button class="icon-btn" data-calnav="1" aria-label="Weiter"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
       ${todayBtn}<span class="grow"></span>
       <div class="seg" role="group" aria-label="Ansicht">${seg('tag', 'Tag')}${seg('woche', 'Woche')}${seg('monat', 'Monat')}${seg('liste', 'Liste')}</div>
+      ${canTurn() ? turnBtn('Hochformat') : ''}
       <button class="icon-btn cw-add" data-act="caladd" aria-label="Neuer Eintrag"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     </div>
     ${m === 'monat' ? wideMonth() : m === 'woche' ? wideWeek() : `<div class="cw-page">${m === 'liste' ? calList() : calDay()}</div>`}`;
   }
-  return `${header('Kalender', '', todayBtn)}
+  return `${header('Kalender', '', `<span class="cal-head">${canTurn() ? turnBtn('Querformat') : ''}${todayBtn}</span>`)}
   <div class="seg" role="group" aria-label="Ansicht">${seg('tag', 'Tag')}${seg('woche', 'Woche')}${seg('monat', 'Monat')}${seg('liste', 'Liste')}</div>
   <div class="calbar">
     <button class="icon-btn" data-calnav="-1" aria-label="Zurück"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
@@ -1673,6 +1675,31 @@ function bindWideWeek() {
   el.scrollTop = UI.cwTop;
   el.addEventListener('scroll', () => { UI.cwTop = el.scrollTop; }, { passive: true });
 }
+/* Knopf zum Drehen: geht auch mit Drehsperre. Die installierte App darf das direkt, der Browser nur im Vollbild */
+const canTurn = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) <= 560;
+const turnBtn = (to) => {
+  const quer = to === 'Querformat';
+  return `<button class="icon-btn turn ${quer ? 'txt' : ''}" data-act="turn" aria-label="${quer ? 'Quer' : 'Hoch'}: ins ${to} drehen"><svg viewBox="0 0 24 24" aria-hidden="true">${quer ? '<rect x="2" y="7" width="20" height="11" rx="2.5"/><path d="M18.5 11v3"/>' : '<rect x="6.5" y="2" width="11" height="20" rx="2.5"/><path d="M10.5 18.5h3"/>'}</svg>${quer ? 'Quer' : ''}</button>`;
+};
+async function turnCal() {
+  const to = wideCal() ? 'portrait' : 'landscape';
+  if (to === 'portrait' && UI.turned === 'landscape') return turnFree(); // zurück: das Handy entscheidet wieder selbst
+  const lock = async () => { await screen.orientation.lock(to); UI.turned = to; };
+  try { await lock(); return; } catch (e) { /* im Browser erst mit Vollbild */ }
+  try {
+    await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    UI.turnFull = true;
+    await lock();
+  } catch (e) {
+    turnFree();
+    toast(to === 'landscape' ? 'Bitte das Handy quer drehen. Dafür muss die automatische Drehung eingeschaltet sein.' : 'Bitte das Handy wieder hochkant drehen.');
+  }
+}
+function turnFree() {
+  if (UI.turned) { UI.turned = ''; try { screen.orientation.unlock(); } catch (e) { /* nicht unterstützt */ } }
+  if (UI.turnFull) { UI.turnFull = false; if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); }
+}
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && UI.turnFull) turnFree(); });
 let wideT;
 const onTurn = () => { clearTimeout(wideT); wideT = setTimeout(() => { if (S && route() === 'kalender' && !UI.sel && (wideCal() || document.body.classList.contains('calwide'))) render(); }, 80); };
 WIDE.addEventListener('change', onTurn);
@@ -1912,6 +1939,7 @@ function bindView(r) {
       return render();
     }
     switch (ds.act) {
+      case 'turn': return turnCal();
       case 'caladd': return openForm(defaultType());
       case 'install': return doInstall();
       case 'listMore': UI.listLimit += 150; return render();
