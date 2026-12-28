@@ -540,6 +540,7 @@ function render() {
       .slice(0, 14).forEach((el, i) => { el.classList.add('anim'); el.style.setProperty('--i', i); });
   } else app.classList.remove('enter');
   render.last = r;
+  document.body.classList.toggle('calwide', r === 'kalender' && wideCal());
   if (!keepScroll) window.scrollTo(0, 0); else window.scrollTo(0, scroll);
   bindView(r);
   updateBadges();
@@ -1595,6 +1596,19 @@ function viewCalendar() {
   if (m === 'liste') sub = `${fmt(d, { day: 'numeric', month: 'short' })} – ${fmt(addDays(d, LIST_DAYS - 1), { day: 'numeric', month: 'short', year: 'numeric' })}`;
   const seg = (k, l) => `<button data-calmode="${k}" aria-pressed="${m === k}">${l}</button>`;
   const todayBtn = `<button class="icon-btn" data-calnav="0" style="width:auto;padding:0 16px;font-size:14px;font-weight:600">Heute</button>`;
+  if (wideCal()) {
+    if (m === 'woche') { const mo = monday(d), su = addDays(mo, 6); sub = `KW ${isoWeek(mo)} · ${mo.slice(0, 7) === su.slice(0, 7) ? +mo.slice(8) + '.' : fmt(mo, { day: 'numeric', month: 'short' })} – ${fmt(su, { day: 'numeric', month: 'short' })}`; }
+    if (m === 'tag') sub = fmtShort(d);
+    return `<div class="cw-top">
+      <button class="icon-btn" data-calnav="-1" aria-label="Zurück"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+      <h2>${sub}</h2>
+      <button class="icon-btn" data-calnav="1" aria-label="Weiter"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+      ${todayBtn}<span class="grow"></span>
+      <div class="seg" role="group" aria-label="Ansicht">${seg('tag', 'Tag')}${seg('woche', 'Woche')}${seg('monat', 'Monat')}${seg('liste', 'Liste')}</div>
+      <button class="icon-btn cw-add" data-act="caladd" aria-label="Neuer Eintrag"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    </div>
+    ${m === 'monat' ? wideMonth() : m === 'woche' ? wideWeek() : `<div class="cw-page">${m === 'liste' ? calList() : calDay()}</div>`}`;
+  }
   return `${header('Kalender', '', todayBtn)}
   <div class="seg" role="group" aria-label="Ansicht">${seg('tag', 'Tag')}${seg('woche', 'Woche')}${seg('monat', 'Monat')}${seg('liste', 'Liste')}</div>
   <div class="calbar">
@@ -1604,6 +1618,65 @@ function viewCalendar() {
   </div>
   ${m === 'monat' ? calMonth() : m === 'woche' ? calWeek() : m === 'liste' ? calList() : calDay()}`;
 }
+/* ---------- Kalender im Querformat (Handy gedreht): Woche mit Uhrzeiten, Monat mit lesbaren Einträgen ---------- */
+const WIDE = matchMedia('(orientation: landscape) and (min-width: 560px) and (max-height: 560px)');
+const wideCal = () => WIDE.matches;
+const WH = 28; // Höhe einer Stunde in der Woche
+const pillAttrs = (o) => `class="pill p${o.c}${o.done ? ' done' : ''}${blkC(o)}" style="${blkS(o)}"`;
+/* Kurz, damit der Titel Platz hat: Symbol statt „Aufgabe:“, „Erinnerung:“, „Geburtstag“ */
+const wideTitle = (o) => (o.task ? (o.done ? '☑ ' : '☐ ') + o.item.title : o.rem ? '🔔 ' + o.item.title : o.bday ? '🎂 ' + o.title.replace('Geburtstag ', '') : o.title);
+function wideWeek() {
+  const mo = monday(UI.calDate), t = today();
+  const days = Array.from({ length: 7 }, (_, i) => addDays(mo, i));
+  const perDay = byDate(occurrences(mo, days[6]));
+  const of = (d) => perDay.get(d) || [];
+  const cls7 = (d, i) => `${d === t ? 'today' : ''} ${i > 4 ? 'we' : ''}`;
+  const heads = days.map((d, i) => `<button class="${cls7(d, i)}" data-gotoday="${d}" aria-label="${fmtLong(d)} öffnen">${WD[i]} <b>${+d.slice(8)}</b></button>`).join('');
+  const hasAll = days.some((d) => of(d).some((o) => !o.start));
+  const all = hasAll ? `<div class="cw-row cw-all"><span>Tag</span>${days.map((d, i) => {
+    const a = of(d).filter((o) => !o.start), show = a.length > 2 ? 1 : 2;
+    return `<div class="${cls7(d, i)}">${a.slice(0, show).map((o) => `<button ${pillAttrs(o)} data-open="${o.table}:${o.item.id}">${h(wideTitle(o))}</button>`).join('')}${a.length > show ? `<button class="cw-more" data-gotoday="${d}">+${a.length - show} weitere</button>` : ''}</div>`;
+  }).join('')}</div>` : '';
+  const n = new Date(), nowTop = (n.getHours() * 60 + n.getMinutes()) / 60 * WH;
+  const cols = days.map((d, i) => `<div class="cw-col ${cls7(d, i)}">${placeTimed(of(d).filter((o) => o.start)).map(({ o, s, e, col, n: c }) => {
+    const ht = Math.max(18, (e - s) / 60 * WH - 2);
+    return `<button class="tev p${o.c}${blkC(o)}${o.done ? ' done' : ''}" data-open="${o.table}:${o.item.id}" aria-label="${h(`${o.title}, ${timeLabel(o)}, ${uname(o.owner)}${o.ask ? ', angefragt' : ''}`)}" style="top:${Math.min(s / 60 * WH, 24 * WH - 18)}px;height:${ht}px;left:calc((100% - 2px) / ${c} * ${col} + 1px);width:calc((100% - 2px) / ${c} - 1px);${blkS(o)}">
+      <b>${h(wideTitle(o))}</b>${ht > 32 && c < 3 ? `<small>${c > 1 || !o.end ? o.start : `${o.start}–${o.end}`}</small>` : ''}</button>`;
+  }).join('')}${d === t ? `<div class="cw-now" style="top:${nowTop}px"></div>` : ''}</div>`).join('');
+  const hours = Array.from({ length: 24 }, (_, i) => `<span style="top:${i * WH}px">${i ? pad(i) + ':00' : ''}</span>`).join('');
+  return `<div class="cw-box"><div class="cw-row cw-head"><span></span>${heads}</div>${all}
+    <div class="cw-scroll" id="cwScroll" data-week="${mo}"><div class="cw-row cw-grid" style="height:${24 * WH}px;--wh:${WH}px"><div class="cw-hours">${hours}</div>${cols}</div></div></div>`;
+}
+function wideMonth() {
+  const first = UI.calDate.slice(0, 8) + '01', start = monday(first), t = today();
+  const last = addDays(first, daysInMonth(+first.slice(0, 4), +first.slice(5, 7) - 1) - 1);
+  const weeks = Math.ceil((diffDays(start, last) + 1) / 7);
+  const perDay = byDate(occurrences(start, addDays(start, weeks * 7 - 1)));
+  // So viele Zeilen, wie in ein Feld passen; der Rest steht als „+2“ neben dem Datum
+  const fit = Math.max(1, Math.floor(((innerHeight - 78) / weeks - 18) / 16));
+  const cells = Array.from({ length: weeks * 7 }, (_, i) => {
+    const d = addDays(start, i), items = perDay.get(d) || [], more = items.length - fit;
+    return `<button class="cw-cell ${d.slice(0, 7) !== first.slice(0, 7) ? 'out' : ''} ${d === t ? 'today' : ''} ${i % 7 > 4 ? 'we' : ''}" data-gotoday="${d}" aria-label="${fmtLong(d)}, ${items.length} ${items.length === 1 ? 'Eintrag' : 'Einträge'}, öffnen">
+      <span class="n"><b>${+d.slice(8)}</b>${more > 0 ? `<i>+${more}</i>` : ''}</span>${items.slice(0, fit).map((o) => `<span ${pillAttrs(o)}>${o.start ? o.start + ' ' : ''}${h(wideTitle(o))}</span>`).join('')}</button>`;
+  }).join('');
+  return `<div class="cw-box"><div class="wd">${WD.map((w) => `<span>${w}</span>`).join('')}</div><div class="cw-month">${cells}</div></div>`;
+}
+/* Beim Öffnen steht der Morgen oben; danach bleibt die Stelle, auch wenn sich im Hintergrund etwas ändert */
+function bindWideWeek() {
+  const el = $('#cwScroll');
+  if (!el) return;
+  if (UI.cwWeek !== el.dataset.week) {
+    UI.cwWeek = el.dataset.week;
+    const tops = $$('.tev', el).map((x) => parseFloat(x.style.top));
+    UI.cwTop = Math.max(0, Math.min(7 * WH, ...tops) - 8);
+  }
+  el.scrollTop = UI.cwTop;
+  el.addEventListener('scroll', () => { UI.cwTop = el.scrollTop; }, { passive: true });
+}
+let wideT;
+const onTurn = () => { clearTimeout(wideT); wideT = setTimeout(() => { if (S && route() === 'kalender' && !UI.sel && (wideCal() || document.body.classList.contains('calwide'))) render(); }, 80); };
+WIDE.addEventListener('change', onTurn);
+window.addEventListener('resize', onTurn);
 function isoWeek(s) {
   const d = parse(s); d.setUTCDate(d.getUTCDate() + 3 - ((d.getUTCDay() + 6) % 7));
   const y = new Date(Date.UTC(d.getUTCFullYear(), 0, 4));
@@ -1688,13 +1761,8 @@ function calWeek() {
   }
   return `<div class="week">${rows.join('')}</div>${legend()}`;
 }
-function calDay() {
-  const d = UI.calDate;
-  const occ = occurrences(d, d);
-  const allDay = occ.filter((o) => !o.start);
-  const timed = occ.filter((o) => o.start);
-  const H = 48;
-  // Überschneidende Einträge nebeneinander anzeigen (je Gruppe)
+/* Überschneidende Einträge nebeneinander anzeigen (je Gruppe): col = Spalte, n = Anzahl Spalten */
+function placeTimed(timed) {
   const placed = [];
   let group = [], cols = [], groupEnd = -1;
   const closeGroup = () => { group.forEach((p) => { p.n = cols.length; }); group = []; cols = []; };
@@ -1709,6 +1777,15 @@ function calDay() {
     group.push(p); placed.push(p);
   }
   closeGroup();
+  return placed;
+}
+function calDay() {
+  const d = UI.calDate;
+  const occ = occurrences(d, d);
+  const allDay = occ.filter((o) => !o.start);
+  const timed = occ.filter((o) => o.start);
+  const H = 48;
+  const placed = placeTimed(timed);
   const hours = Array.from({ length: 24 }, (_, i) => `<div class="hour" style="top:${i * H}px"><span>${pad(i)}:00</span><i></i></div>`).join('');
   const blocks = placed.map(({ o, s, e, col, n }) => {
     const w = `(100% - 52px) / ${n}`;
@@ -1803,6 +1880,7 @@ function bindView(r) {
     watchMore();
     $('#rzKcal')?.addEventListener('input', (e) => { $('#rzKcalLbl').textContent = `${e.target.value} kcal`; $('#rzKcalHint').textContent = kcalHint(+e.target.value); });
   }
+  if (r === 'kalender') bindWideWeek();
   if (r === 'kalender' && UI.calMode === 'tag') {
     const tl = $('#tl');
     const nowM = new Date().getHours() * 60;
@@ -1834,6 +1912,7 @@ function bindView(r) {
       return render();
     }
     switch (ds.act) {
+      case 'caladd': return openForm(defaultType());
       case 'install': return doInstall();
       case 'listMore': UI.listLimit += 150; return render();
       case 'moreDone': UI.moreDone = (UI.moreDone || 0) + 50; return render();

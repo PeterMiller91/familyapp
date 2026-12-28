@@ -30,6 +30,12 @@ Eine Aufgabe nach unten in die Spalte einer Person ziehen (oder antippen), bei B
 Person anpassen und mit **Zeitblöcke einplanen** speichern. Was die andere Person betrifft, ist
 „angefragt“, bis sie es annimmt. Wird der Zeitblock gelöscht, bleibt die Aufgabe bestehen.
 
+## Kalender im Querformat
+
+Handy im Kalender quer drehen: **Woche** zeigt die sieben Tage nebeneinander mit Uhrzeiten, **Monat** alle Tage mit Uhrzeit
+und Titel. Passt nicht alles in einen Tag, steht dort z. B. „+2“; Antippen öffnet den Tag. Die Menüleiste ist im Querformat
+ausgeblendet und kommt beim Zurückdrehen wieder.
+
 ## Rezepte
 
 Im Tab **Rezepte** stellst du ein: Ernährung (vegan, vegetarisch, pescetarisch, omnivor), Personen,
