@@ -12,7 +12,7 @@ Options -Indexes
 <Files "rezepte.json">
   Require all granted
 </Files>
-RedirectMatch 404 /(\.git|vendor|tools)(/|$)
+RedirectMatch 404 /(\.git|vendor|tools|android)(/|$)
 
 # HTTPS erzwingen
 <IfModule mod_rewrite.c>
@@ -33,6 +33,7 @@ RedirectMatch 404 /(\.git|vendor|tools)(/|$)
 <IfModule mod_mime.c>
   AddType application/manifest+json .webmanifest
   AddType application/wasm .wasm
+  AddType application/vnd.android.package-archive .apk
 </IfModule>
 
 # Dateien komprimiert ausliefern (spart beim ersten Laden ~75 %)

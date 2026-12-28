@@ -127,6 +127,26 @@ bekommt ein eigenes Symbol und läuft ohne Browserleiste.
   wo das Gerät es unterstützt.
 - **Updates:** Nach einem Pull erscheint in der App „Neue Version verfügbar → Aktualisieren“.
 
+## Android-Widget
+
+Zeigt auf dem Startbildschirm: neue Aufgaben zum Annehmen, heute, die nächsten 7 Tage, offene Aufgaben, Einkaufsliste
+und Geburtstage. Bei der Person, der Vorrat und Budget gehören, auch bald ablaufende Lebensmittel und das Restbudget.
+Antippen öffnet die passende Stelle der Familien-App. Ab Android 8.
+
+1. Auf dem Android-Handy in der Familien-App oben rechts auf die zwei Kreise tippen → **Widget für den Startbildschirm** →
+   **Widget-App herunterladen** und installieren. Android fragt dabei, ob Apps aus dieser Quelle erlaubt sind.
+2. Zurück in der Familien-App: **Verbinden** → **Jetzt in der Widget-App öffnen** → **Verbinden**.
+3. **Widget auf den Startbildschirm legen** tippen. Die Größe lässt sich danach ändern.
+
+- Das Widget aktualisiert sich etwa alle 30 Minuten (Android kann das verzögern) und sofort über den Pfeil oben rechts.
+- Es bekommt einen eigenen Schlüssel, der nur lesen darf, nicht dein Passwort. Handy verloren? In den Einstellungen
+  **Alle meine Widgets trennen**. Pro Person sind 5 Geräte möglich, danach fällt das älteste heraus.
+- **Selbst bauen:** Der Quelltext liegt in `android/` (JDK 17+, Android SDK 35, Gradle 8.13+). Tests: `gradle :app:testDebugUnitTest`.
+  Fertige App: `WIDGET_KEYSTORE=/pfad/familien-widget.jks WIDGET_KEYSTORE_PASS=… gradle :app:assembleRelease`, dann
+  `app/build/outputs/apk/release/app-release.apk` nach `widget/familien-widget.apk` kopieren und vorher `versionCode` erhöhen.
+  Updates lassen sich nur mit demselben Schlüssel über die alte App installieren. Er gehört nicht ins Repository.
+- Welche Einträge erscheinen, bestimmt der Server (`widgetData()` in `api.php`). Dafür braucht es keine neue App.
+
 ## Updates
 
 In Plesk unter **Git** auf **Updates abrufen** (Pull) klicken. Dann ist die neue Version online.

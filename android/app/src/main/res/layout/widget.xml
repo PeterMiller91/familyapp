@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/panel"
+    android:clipToOutline="true"
+    android:orientation="vertical"
+    android:paddingLeft="10dp"
+    android:paddingRight="10dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:paddingTop="4dp"
+        android:orientation="horizontal">
+        <LinearLayout android:id="@+id/head" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:minHeight="48dp" android:gravity="center_vertical" android:orientation="vertical" android:paddingLeft="4dp">
+            <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:maxLines="1" android:text="@string/app_name"
+                android:textColor="@color/text" android:textSize="16sp" android:textStyle="bold" />
+            <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:ellipsize="end" android:maxLines="1" android:textColor="@color/muted" android:textSize="12sp" />
+        </LinearLayout>
+        <ImageButton android:id="@+id/refresh" android:layout_width="48dp" android:layout_height="48dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/refresh" android:src="@drawable/refresh" />
+    </LinearLayout>
+
+    <LinearLayout android:id="@+id/stats" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:baselineAligned="false" android:orientation="horizontal" android:paddingBottom="4dp">
+        <LinearLayout android:id="@+id/stat1" style="@style/Stat">
+            <TextView android:id="@+id/value1" style="@style/StatValue" />
+            <TextView android:id="@+id/label1" style="@style/StatLabel" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/stat2" style="@style/Stat">
+            <TextView android:id="@+id/value2" style="@style/StatValue" />
+            <TextView android:id="@+id/label2" style="@style/StatLabel" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/stat3" style="@style/Stat">
+            <TextView android:id="@+id/value3" style="@style/StatValue" />
+            <TextView android:id="@+id/label3" style="@style/StatLabel" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/stat4" style="@style/Stat">
+            <TextView android:id="@+id/value4" style="@style/StatValue" />
+            <TextView android:id="@+id/label4" style="@style/StatLabel" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <ListView android:id="@+id/list" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:clipToPadding="false" android:divider="@null" android:dividerHeight="0dp"
+            android:paddingBottom="10dp" android:scrollbars="none" />
+        <TextView android:id="@+id/empty" android:layout_width="match_parent" android:layout_height="match_parent"
+            android:gravity="center" android:padding="16dp" android:textColor="@color/muted" android:textSize="14sp" />
+    </FrameLayout>
+</LinearLayout>

@@ -1,0 +1,245 @@
+{
+ "v": 1,
+ "day": "2026-12-28",
+ "time": "08:06",
+ "title": "Montag, 28. Dezember",
+ "stats": [
+  {
+   "v": "4",
+   "l": "heute",
+   "go": "?tag=heute#kalender"
+  },
+  {
+   "v": "3",
+   "l": "Aufgaben",
+   "go": "#aufgaben",
+   "warn": true
+  },
+  {
+   "v": "4",
+   "l": "Einkauf",
+   "go": "#einkauf"
+  },
+  {
+   "v": "1.248 €",
+   "l": "übrig",
+   "go": "#budget",
+   "warn": false
+  }
+ ],
+ "sections": [
+  {
+   "title": "Neu für dich",
+   "go": "#start",
+   "rows": [
+    {
+     "t": "Paket abholen",
+     "s": "von Mia · bitte annehmen",
+     "c": "#C2410C",
+     "go": "#start"
+    }
+   ]
+  },
+  {
+   "title": "Heute",
+   "go": "?tag=heute#kalender",
+   "rows": [
+    {
+     "t": "🔔 Tabletten nehmen",
+     "s": "08:00 · Alex",
+     "c": "#1D4ED8",
+     "go": "#erinnerungen"
+    },
+    {
+     "t": "Zahnarzt",
+     "s": "10:30 – 11:15 · Alex",
+     "c": "#1D4ED8",
+     "go": "?tag=heute#kalender"
+    },
+    {
+     "t": "☐ Paket abholen",
+     "s": "16:00 · Alex",
+     "c": "#1D4ED8",
+     "done": false,
+     "go": "#aufgaben"
+    },
+    {
+     "t": "Sport",
+     "s": "17:00 – 18:00 · Alex",
+     "c": "#16A34A",
+     "done": false,
+     "go": "?tag=heute#kalender"
+    }
+   ]
+  },
+  {
+   "title": "Nächste Tage",
+   "go": "#kalender",
+   "rows": [
+    {
+     "t": "Müllabfuhr",
+     "s": "ganztägig · Gemeinsam",
+     "c": "#7C3AED",
+     "r": "morgen",
+     "go": "#kalender"
+    },
+    {
+     "t": "🔔 Tabletten nehmen",
+     "s": "08:00 · Alex",
+     "c": "#1D4ED8",
+     "go": "#erinnerungen",
+     "r": "morgen"
+    },
+    {
+     "t": "Sport",
+     "s": "17:00 – 18:00 · Alex",
+     "c": "#16A34A",
+     "done": false,
+     "r": "morgen",
+     "go": "#kalender"
+    },
+    {
+     "t": "Abendessen bei Oma",
+     "s": "18:00 · Gemeinsam",
+     "c": "#7C3AED",
+     "r": "Mi 30.12.",
+     "go": "#kalender"
+    },
+    {
+     "t": "☐ Fahrrad reparieren und Reifen aufpumpen, bevor der Ausflug losgeht",
+     "s": "Aufgabe · Gemeinsam",
+     "c": "#7C3AED",
+     "done": false,
+     "go": "#aufgaben",
+     "r": "Do 31.12."
+    },
+    {
+     "t": "🎂 Oma Helga",
+     "s": "Geburtstag · wird 76",
+     "c": "#DB2777",
+     "go": "#erinnerungen",
+     "r": "Sa 2.1."
+    }
+   ]
+  },
+  {
+   "title": "Aufgaben",
+   "go": "#aufgaben",
+   "rows": [
+    {
+     "t": "Steuererklärung abgeben",
+     "s": "wichtig",
+     "r": "überfällig",
+     "warn": true,
+     "c": "#1D4ED8",
+     "go": "#aufgaben"
+    },
+    {
+     "t": "Paket abholen",
+     "s": "",
+     "r": "heute",
+     "warn": false,
+     "c": "#1D4ED8",
+     "go": "#aufgaben"
+    },
+    {
+     "t": "Fahrrad reparieren und Reifen aufpumpen, bevor der Ausflug losgeht",
+     "s": "Gemeinsam",
+     "r": "Donnerstag",
+     "warn": false,
+     "c": "#7C3AED",
+     "go": "#aufgaben"
+    }
+   ]
+  },
+  {
+   "title": "Aufgaben von Mia",
+   "go": "#aufgaben",
+   "rows": [
+    {
+     "t": "1 offene Aufgabe",
+     "c": "#C2410C",
+     "go": "#aufgaben"
+    }
+   ]
+  },
+  {
+   "title": "Einkaufsliste",
+   "go": "#einkauf",
+   "rows": [
+    {
+     "t": "Äpfel",
+     "r": "1 kg",
+     "c": "#0F766E",
+     "go": "#einkauf"
+    },
+    {
+     "t": "Brot",
+     "r": "",
+     "c": "#0F766E",
+     "go": "#einkauf"
+    },
+    {
+     "t": "Milch",
+     "r": "2 l",
+     "c": "#0F766E",
+     "go": "#einkauf"
+    },
+    {
+     "t": "Spülmittel",
+     "r": "",
+     "c": "#0F766E",
+     "go": "#einkauf"
+    }
+   ]
+  },
+  {
+   "title": "Geburtstage",
+   "go": "#erinnerungen",
+   "rows": [
+    {
+     "t": "Oma Helga",
+     "s": "2. Januar · wird 76",
+     "r": "in 5 Tagen",
+     "c": "#DB2777",
+     "go": "#erinnerungen"
+    }
+   ]
+  },
+  {
+   "title": "Vorrat läuft bald ab",
+   "go": "#einkauf",
+   "rows": [
+    {
+     "t": "Joghurt",
+     "s": "Kühlschrank",
+     "r": "morgen",
+     "warn": false,
+     "c": "#CA8A04",
+     "go": "#einkauf"
+    }
+   ]
+  },
+  {
+   "title": "Budget Dezember",
+   "go": "#budget",
+   "rows": [
+    {
+     "t": "1.248 € übrig",
+     "s": "553 € von 1.800 € ausgegeben",
+     "warn": false,
+     "bar": 31,
+     "c": "#0F766E",
+     "go": "#budget"
+    },
+    {
+     "t": "Lebensmittel",
+     "r": "40 € drüber",
+     "warn": true,
+     "c": "#B91C1C",
+     "go": "#budget"
+    }
+   ]
+  }
+ ]
+}

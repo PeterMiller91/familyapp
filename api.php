@@ -319,8 +319,199 @@ function state(int $me): array
         'me' => $me, 'users' => publicUsers(getUsers()), 'shopping' => $shopping, 'tasks' => $tasks, 'events' => $events,
         'reminders' => $reminders, 'blocks' => $blocks, 'categories' => $categories,
         'recipes' => $recipes, 'favorites' => $favorites, 'ai' => aiStatus(), 'rev' => currentRev(), 'serverTime' => now(),
-        'pantry_owner' => $owner,
+        'pantry_owner' => $owner, 'widgets' => count(array_filter(widgetTokens(), fn($w) => $w['u'] === $me)),
     ], $pantryOut);
+}
+
+/* ---------- Android-Widget (Quelltext in android/) ----------
+   Das Widget zeigt nur an, was hier steht: Kacheln (stats) und Abschnitte mit Zeilen (sections).
+   Zeile: t = Titel, s = Zusatz, r = rechts, c = Farbe, done = erledigt, warn = rot, bar = Balken in Prozent, go = Ziel in der App */
+const WIDGET_MAX = 5; // Geräte pro Person
+const WIDGET_DAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+const WIDGET_MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+
+function widgetTokens(): array { return kjson('config/widgets') ?? []; }
+function widgetUser(string $token): int
+{
+    if (!preg_match('/^[0-9a-f]{64}$/', $token)) return 0;
+    $hash = hash('sha256', $token);
+    foreach (widgetTokens() as $w) if (hash_equals($w['h'], $hash)) return (int)$w['u'];
+    return 0;
+}
+function dayNum(string $d): int { return intdiv((int)strtotime("$d 00:00:00 UTC"), 86400); }
+function dayStr(int $n): string { return gmdate('Y-m-d', $n * 86400); }
+function dayName(string $d): string { return WIDGET_DAYS[(dayNum($d) + 3) % 7]; }
+/* Fällt ein (wiederkehrender) Eintrag auf diesen Tag? Gleiche Regeln wie expand() in app.js */
+function fallsOn(string $start, string $repeat, string $day, string $days = ''): bool
+{
+    if ($start === '' || $day < $start) return false;
+    $diff = dayNum($day) - dayNum($start);
+    $wd = (dayNum($day) + 3) % 7 + 1;
+    if ($repeat === 'custom' && $days === '') $repeat = 'none';
+    $last = (int)gmdate('t', dayNum($day) * 86400);
+    $sameDay = (int)substr($day, 8) === min((int)substr($start, 8), $last);
+    return match ($repeat) {
+        'daily' => true,
+        'weekdays' => $wd <= 5,
+        'custom' => in_array((string)$wd, explode(',', $days), true),
+        'weekly' => $diff % 7 === 0,
+        'biweekly' => $diff % 14 === 0,
+        'monthly' => $sameDay,
+        'yearly' => $sameDay && substr($day, 5, 2) === substr($start, 5, 2),
+        default => $diff === 0,
+    };
+}
+function widgetData(int $me, array $users): array
+{
+    $all = kall(DATA_TABLES);
+    foreach ($all as $t => $list) $all[$t] = array_map(fn($x) => $x + DEFAULTS[$t], $list); // ältere Einträge kennen neuere Felder noch nicht
+    ['shopping' => $shopping, 'tasks' => $tasks, 'events' => $events, 'reminders' => $reminders, 'blocks' => $blocks,
+     'categories' => $categories, 'pantry' => $pantry] = $all;
+    $today = substr(now(), 0, 10);
+    $n0 = dayNum($today);
+    $names = array_column($users, 'name', 'id');
+    $who = fn($id) => (int)$id === 0 ? 'Gemeinsam' : ($names[(int)$id] ?? '?');
+    $color = fn($id) => (int)$id === 0 ? '#7C3AED' : ((int)$id === (int)$users[0]['id'] ? '#1D4ED8' : '#C2410C');
+    $catColor = array_column($categories, 'color', 'name');
+    $rel = function (string $d) use ($n0): string {
+        $n = dayNum($d) - $n0;
+        return match (true) {
+            $n === 0 => 'heute', $n === 1 => 'morgen', $n === -1 => 'gestern', $n > 1 && $n < 7 => dayName($d),
+            default => (int)substr($d, 8) . '.' . (int)substr($d, 5, 2) . '.',
+        };
+    };
+    $in = fn(int $n) => $n < 0 ? 'abgelaufen' : ($n === 0 ? 'heute' : ($n === 1 ? 'morgen' : "in $n Tagen"));
+    $age = function (array $e, string $d): int {
+        $a = (int)$d - (int)($e['birth_year'] ?: $e['date']);
+        return $a > 0 && $a < 130 ? $a : 0;
+    };
+    $taskById = array_column($tasks, null, 'id');
+    $linked = array_flip(array_filter(array_map(fn($b) => (int)($b['task_id'] ?? 0), $blocks)));
+
+    // Alles, was an einem Tag im Kalender steht. $all = false: ohne Zeitblöcke und tägliche Routinen
+    $day = function (string $d, bool $all) use ($events, $blocks, $tasks, $reminders, $taskById, $linked, $catColor, $who, $color, $age): array {
+        $out = [];
+        $time = fn($a, $b) => $a === '' ? 'ganztägig' : ($b !== '' ? "$a – $b" : $a);
+        $routine = fn($r) => !$all && in_array($r, ['daily', 'weekdays'], true);
+        foreach ($events as $e) {
+            $bday = $e['kind'] === 'geburtstag';
+            if (!fallsOn($e['date'], $bday ? 'yearly' : $e['repeat'], $d)) continue;
+            $a = $bday ? $age($e, $d) : 0;
+            $out[] = [$bday ? '' : $e['start_time'], $bday
+                ? ['t' => '🎂 ' . $e['title'], 's' => 'Geburtstag' . ($a ? " · wird $a" : ''), 'c' => '#DB2777', 'go' => '#erinnerungen']
+                : ['t' => $e['title'], 's' => $time($e['start_time'], $e['end_time']) . ' · ' . $who($e['owner']), 'c' => $color($e['owner'])]];
+        }
+        if ($all) foreach ($blocks as $b) {
+            if (!fallsOn($b['date'], $b['repeat'], $d, $b['days'])) continue;
+            $status = $taskById[(int)($b['task_id'] ?? 0)]['status'] ?? '';
+            $out[] = [$b['start_time'], ['t' => $b['title'],
+                's' => $time($b['start_time'], $b['end_time']) . ' · ' . $who($b['owner']) . ($status === 'neu' ? ' · angefragt' : ''),
+                'c' => $b['color_by'] === 'cat' ? ($catColor[$b['category']] ?? '#78716C') : $color($b['owner']),
+                'done' => !empty($b['done']) || $status === 'erledigt']];
+        }
+        foreach ($tasks as $t) {
+            $done = $t['status'] === 'erledigt';
+            if (isset($linked[(int)$t['id']]) || $routine($t['repeat']) || !fallsOn($t['due_date'], $done ? 'none' : $t['repeat'], $d, $t['days'])) continue;
+            $out[] = [$t['due_time'], ['t' => '☐ ' . $t['title'], 's' => ($t['due_time'] ?: 'Aufgabe') . ' · ' . $who($t['assigned_to']), 'c' => $color($t['assigned_to']), 'done' => $done, 'go' => '#aufgaben']];
+        }
+        foreach ($reminders as $r) {
+            if ($routine($r['repeat']) || !fallsOn($r['date'], $r['repeat'], $d)) continue;
+            $out[] = [$r['time'], ['t' => '🔔 ' . $r['title'], 's' => $r['time'] . ' · ' . $who($r['owner']), 'c' => $color($r['owner']), 'go' => '#erinnerungen']];
+        }
+        usort($out, fn($a, $b) => strcmp($a[0], $b[0]));
+        return array_column($out, 1);
+    };
+
+    $sections = [];
+    $add = function (string $title, string $go, array $rows, int $max, string $empty = '') use (&$sections): void {
+        if (!$rows && $empty === '') return;
+        $more = count($rows) - $max;
+        if ($more > 0) $rows = [...array_slice($rows, 0, $max), ['t' => "+ $more weitere"]];
+        if (!$rows) $rows = [['t' => $empty]];
+        $sections[] = ['title' => $title, 'go' => $go, 'rows' => array_map(fn($r) => $r + ['go' => $go], $rows)];
+    };
+
+    // Aufgaben, die auf mein „Annehmen“ warten (wie asksMe() in app.js)
+    $asks = fn($t) => $t['status'] === 'neu' && ((int)$t['assigned_to'] === $me || ((int)$t['assigned_to'] === 0 && !empty($t['asked_by']) && (int)$t['asked_by'] !== $me));
+    $add('Neu für dich', '#start', array_values(array_map(fn($t) => ['t' => $t['title'],
+        's' => 'von ' . $who(($t['asked_by'] ?? 0) ?: $t['created_by']) . ' · bitte annehmen', 'c' => '#C2410C'], array_filter($tasks, $asks))), 5);
+
+    $now = $day($today, true);
+    $add('Heute', '?tag=heute#kalender', $now, 20, 'Heute steht nichts an');
+
+    $soon = [];
+    for ($i = 1; $i <= 7; $i++) {
+        $d = dayStr($n0 + $i);
+        foreach ($day($d, $i === 1) as $r) $soon[] = $r + ['r' => $i === 1 ? 'morgen' : mb_substr(dayName($d), 0, 2) . ' ' . (int)substr($d, 8) . '.' . (int)substr($d, 5, 2) . '.'];
+    }
+    $add('Nächste Tage', '#kalender', $soon, 12);
+
+    $open = array_filter($tasks, fn($t) => $t['status'] !== 'erledigt');
+    $mine = array_values(array_filter($open, fn($t) => in_array((int)$t['assigned_to'], [0, $me], true)));
+    $prio = ['hoch' => 0, 'normal' => 1, 'niedrig' => 2];
+    usort($mine, fn($a, $b) => strcmp($a['due_date'] ?: '9999', $b['due_date'] ?: '9999') ?: ($prio[$a['priority']] <=> $prio[$b['priority']]) ?: ($b['id'] <=> $a['id']));
+    $late = fn($t) => $t['due_date'] !== '' && $t['due_date'] < $today;
+    $rows = array_map(fn($t) => ['t' => $t['title'],
+        's' => implode(' · ', array_filter([(int)$t['assigned_to'] === 0 ? 'Gemeinsam' : '', $t['priority'] === 'hoch' ? 'wichtig' : ''])),
+        'r' => $t['due_date'] === '' ? '' : ($late($t) ? 'überfällig' : $rel($t['due_date'])), 'warn' => $late($t), 'c' => $color($t['assigned_to'])], $mine);
+    $add('Aufgaben', '#aufgaben', $rows, 10);
+    $theirs = count($open) - count($mine);
+    if ($theirs) {
+        $partner = current(array_filter($users, fn($u) => (int)$u['id'] !== $me));
+        $add('Aufgaben von ' . $partner['name'], '#aufgaben', [['t' => $theirs === 1 ? '1 offene Aufgabe' : "$theirs offene Aufgaben", 'c' => $color($partner['id'])]], 1);
+    }
+
+    $buy = array_values(array_filter($shopping, fn($x) => !(int)$x['done']));
+    $order = array_flip(SHOP_CATS);
+    usort($buy, fn($a, $b) => (($order[$a['category']] ?? 99) <=> ($order[$b['category']] ?? 99)) ?: ($a['id'] <=> $b['id']));
+    $add('Einkaufsliste', '#einkauf', array_map(fn($x) => ['t' => $x['name'], 'r' => $x['amount'], 'c' => '#0F766E'], $buy), 15);
+
+    $bdays = [];
+    for ($i = 0; $i <= 30; $i++) {
+        $d = dayStr($n0 + $i);
+        foreach ($events as $e) {
+            if ($e['kind'] !== 'geburtstag' || !fallsOn($e['date'], 'yearly', $d)) continue;
+            $a = $age($e, $d);
+            $bdays[] = ['t' => $e['title'], 's' => (int)substr($d, 8) . '. ' . WIDGET_MONTHS[(int)substr($d, 5, 2) - 1] . ($a ? " · wird $a" : ''), 'r' => $in($i), 'c' => '#DB2777'];
+        }
+    }
+    $add('Geburtstage', '#erinnerungen', $bdays, 5);
+
+    $stats = [
+        ['v' => (string)count(array_filter($now, fn($r) => empty($r['done']))), 'l' => 'heute', 'go' => '?tag=heute#kalender'],
+        ['v' => (string)count($mine), 'l' => 'Aufgaben', 'go' => '#aufgaben', 'warn' => (bool)array_filter($mine, $late)],
+        ['v' => (string)count($buy), 'l' => 'Einkauf', 'go' => '#einkauf'],
+    ];
+
+    // Vorrat und Budget: nur für die Person, der sie gehören
+    if ($me === pantryOwner()) {
+        $exp = array_values(array_filter($pantry, fn($x) => (int)$x['qty'] > 0 && $x['mhd'] !== '' && dayNum($x['mhd']) - $n0 <= 3));
+        usort($exp, fn($a, $b) => strcmp($a['mhd'], $b['mhd']));
+        $add('Vorrat läuft bald ab', '#einkauf', array_map(fn($x) => ['t' => $x['name'], 's' => $x['place'], 'r' => $in(dayNum($x['mhd']) - $n0), 'warn' => $x['mhd'] < $today, 'c' => '#CA8A04'], $exp), 8);
+
+        $m = substr($today, 0, 7);
+        $cats = budgetConf()['cats'];
+        $sums = sql('SELECT c, SUM(a) FROM budget_tx WHERE d >= ? AND d <= ? GROUP BY c', ["$m-01", "$m-31"])->fetchAll(PDO::FETCH_KEY_PAIR);
+        $spentOf = fn(string $c) => -(int)($sums[$c] ?? 0);
+        $limit = array_sum(array_column($cats, 'limit'));
+        $spent = array_sum(array_map(fn($c) => $spentOf($c['id']), $cats)) + $spentOf('');
+        $eur = fn(int $c) => number_format($c / 100, 0, ',', '.') . ' €';
+        if ($limit > 0 || $sums) {
+            $left = $limit - $spent;
+            $rows = [$limit > 0
+                ? ['t' => $left < 0 ? $eur(-$left) . ' über dem Budget' : $eur($left) . ' übrig', 's' => $eur($spent) . ' von ' . $eur($limit) . ' ausgegeben', 'warn' => $left < 0,
+                    'bar' => (int)max(0, min(100, round($spent / $limit * 100))), 'c' => '#0F766E']
+                : ['t' => $eur($spent) . ' ausgegeben', 's' => 'Noch kein Budget geplant', 'c' => '#0F766E']];
+            foreach ($cats as $c) if ($c['limit'] > 0 && $spentOf($c['id']) > $c['limit'])
+                $rows[] = ['t' => $c['name'], 'r' => $eur($spentOf($c['id']) - $c['limit']) . ' drüber', 'warn' => true, 'c' => '#B91C1C'];
+            $add('Budget ' . WIDGET_MONTHS[(int)substr($m, 5) - 1], '#budget', $rows, 6);
+            $stats[] = ['v' => $eur($limit > 0 ? $left : $spent), 'l' => $limit > 0 ? 'übrig' : 'ausgegeben', 'go' => '#budget', 'warn' => $limit > 0 && $left < 0];
+        }
+    }
+
+    return ['v' => 1, 'day' => $today, 'time' => substr(now(), 11, 5),
+        'title' => dayName($today) . ', ' . (int)substr($today, 8) . '. ' . WIDGET_MONTHS[(int)substr($today, 5, 2) - 1],
+        'stats' => $stats, 'sections' => $sections];
 }
 
 /* ---------- Vorrat ---------- */
@@ -1345,6 +1536,13 @@ function route(string $action, array $body, callable $post): array
         return array_merge(state($u['id']), ['recoveryUsed' => true]);
     }
 
+    if ($action === 'widget') {
+        // Nur lesen, mit eigenem Schlüssel statt Anmeldung
+        $w = widgetUser((string)($_SERVER['HTTP_X_WIDGET_TOKEN'] ?? ''));
+        if (!$w || !$byId($w)) fail('Das Widget ist nicht mehr verbunden.', 401);
+        return widgetData($w, $users);
+    }
+
     $me = currentUser();
     if ($me && !$byId($me)) fail('Nicht angemeldet', 401);
 
@@ -1549,6 +1747,22 @@ function route(string $action, array $body, callable $post): array
             kset('config/ai_key', $key);
             return state($me);
         }
+
+        case 'widget_link': {
+            // Neuer Schlüssel für ein Android-Widget. Gespeichert wird nur sein Fingerabdruck.
+            $post();
+            $token = bin2hex(random_bytes(32));
+            $mine = array_values(array_filter(widgetTokens(), fn($w) => $w['u'] === $me));
+            $rest = array_values(array_filter(widgetTokens(), fn($w) => $w['u'] !== $me));
+            $mine[] = ['u' => $me, 'h' => hash('sha256', $token), 'at' => now()];
+            ksetJson('config/widgets', array_merge($rest, array_slice($mine, -WIDGET_MAX)));
+            return ['ok' => true, 'token' => $token, 'state' => state($me)];
+        }
+
+        case 'widget_unlink':
+            $post();
+            ksetJson('config/widgets', array_values(array_filter(widgetTokens(), fn($w) => $w['u'] !== $me)));
+            return state($me);
 
         case 'clear_shopping':
             $post();

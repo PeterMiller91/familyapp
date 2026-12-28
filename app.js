@@ -2285,6 +2285,7 @@ function openSettings() {
       <span class="hint">${UI.hasRecovery === false ? '<span class="overdue">Es gibt noch keinen Code.</span> ' : ''}Damit könnt ihr ein Passwort zurücksetzen, auch wenn ihr es beide vergessen habt. Ein neuer Code ersetzt den alten.</span>
       <label class="field"><span>Dein Passwort zur Bestätigung</span><input type="password" id="ownPw2" autocomplete="current-password"></label>
       <button type="button" class="btn block" id="codeBtn">${UI.hasRecovery === false ? 'Code erstellen' : 'Neuen Code erstellen'}</button></div>
+    ${widgetSettingsCard()}
     ${pantrySettingsCard()}
     ${aiSettingsCard()}
     ${catalogSettingsCard()}
@@ -2319,6 +2320,7 @@ function openSettings() {
     location.reload();
   });
   $('#importBtn').addEventListener('click', () => openImport());
+  bindWidgetSettings();
   bindAiSettings();
   bindCatalogSettings();
   $('#pShare')?.addEventListener('change', async (e) => {
@@ -2543,6 +2545,41 @@ function installCard(inSettings = false) {
   return `<div class="card install-card">${icon}<div class="grow"><b>${kind.startsWith('ios') ? 'Auf den Home-Bildschirm legen' : 'Als App installieren'}</b>
     <div class="muted">${INSTALL_STEPS[kind]} Danach startet sie wie eine echte App, auch ohne Internet.</div>
     <div class="btns">${hide}<button class="btn" data-act="appcheck" id="appCheckBtn">App-Check</button></div></div></div>`;
+}
+
+/* Android-Widget: kleine eigene App (android/), die sich mit einem Schlüssel statt mit dem Passwort verbindet */
+const WIDGET_APK = 'widget/familien-widget.apk';
+function widgetSettingsCard() {
+  if (!/Android/.test(navigator.userAgent)) return '';
+  const n = +S.widgets || 0;
+  return `<div class="card stack" style="gap:10px" id="widgetBox"><b>Widget für den Startbildschirm</b>
+    <span class="hint">Zeigt Termine, Aufgaben, Einkauf, Geburtstage und mehr auf einen Blick.${pantryMine() ? ' Vorrat und Budget erscheinen nur in deinem Widget. Wer auf dein Handy schaut, kann sie dort sehen.' : ''} ${n ? `<b>${n} ${n === 1 ? 'Gerät' : 'Geräte'} verbunden.</b>` : ''}</span>
+    <a class="btn block" href="${WIDGET_APK}" download>1. Widget-App herunterladen</a>
+    <button type="button" class="btn primary block" id="widgetLink">2. Verbinden</button>
+    ${n ? '<button type="button" class="btn danger block" id="widgetOff">Alle meine Widgets trennen</button>' : ''}</div>`;
+}
+function bindWidgetSettings() {
+  $('#widgetLink', sheet)?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const r = await api('widget_link', {});
+      S = r.state;
+      const base = new URL('./', location.href);
+      const q = `u=${encodeURIComponent(base.origin + base.pathname)}&t=${r.token}`;
+      const intent = `intent://verbinden?${q}#Intent;scheme=familienwidget;package=de.familienapp.widget;S.browser_fallback_url=${encodeURIComponent(new URL(WIDGET_APK, base).href)};end`;
+      btn.outerHTML = `<a class="btn primary block" href="${h(intent)}">Jetzt in der Widget-App öffnen</a>
+        <button type="button" class="btn block" id="widgetCopy">Klappt nicht? Code kopieren</button>
+        <span class="hint">Den Code in der App „Familien-Widget“ einfügen. Er ist wie ein Schlüssel: bitte nicht weitergeben.</span>`;
+      $('#widgetCopy', sheet).addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(`familienwidget://verbinden?${q}`); toast('Code kopiert'); } catch (err) { toast('Kopieren hat nicht geklappt'); }
+      });
+    } catch (err) { btn.disabled = false; toast(err.message); }
+  });
+  $('#widgetOff', sheet)?.addEventListener('click', async () => {
+    if (!confirm('Alle deine Widgets trennen? Sie bekommen dann keine Daten mehr.')) return;
+    try { S = await api('widget_unlink', {}); toast('Widgets getrennt'); openSettings(); } catch (e) { toast(e.message); }
+  });
 }
 
 /* App-Check: zeigt, ob alles für die Installation stimmt */

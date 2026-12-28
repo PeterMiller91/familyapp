@@ -2,9 +2,9 @@
    - App startet auch ohne Internet (App-Hülle liegt im Speicher)
    - Neue Versionen übernehmen sofort; die App lädt dann neu, sobald nichts offen ist
    - Benachrichtigungen öffnen die App */
-const CACHE = 'familienapp-v22';
+const CACHE = 'familienapp-v23';
 const SHELL = [
-  './', 'index.html', 'app.css?v=22', 'app.js?v=22', 'manifest.webmanifest', 'rezepte.json',
+  './', 'index.html', 'app.css?v=23', 'app.js?v=23', 'manifest.webmanifest', 'rezepte.json',
   'app-icons/icon.svg', 'app-icons/icon-180.png', 'app-icons/icon-192.png', 'app-icons/icon-512.png', 'app-icons/icon-maskable-512.png',
 ];
 
@@ -23,8 +23,8 @@ self.addEventListener('message', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   const url = new URL(req.url);
-  // Daten (api.php) und fremde Seiten nie aus dem Speicher
-  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.endsWith('/api.php')) return;
+  // Daten (api.php), die Widget-App und fremde Seiten nie aus dem Speicher
+  if (req.method !== 'GET' || url.origin !== location.origin || /\/api\.php$|\.apk$/.test(url.pathname)) return;
 
   if (req.mode === 'navigate' || url.pathname.endsWith('/manifest.webmanifest') || url.pathname.endsWith('/sw.js')) {
     // Seiten: erst Netz (max. 4 s), sonst die gespeicherte App

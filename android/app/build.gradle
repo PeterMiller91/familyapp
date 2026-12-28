@@ -1,0 +1,44 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'de.familienapp.widget'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'de.familienapp.widget'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // Der Signaturschlüssel gehört nicht ins Repository (siehe README)
+    signingConfigs {
+        release {
+            if (System.getenv('WIDGET_KEYSTORE')) {
+                storeFile file(System.getenv('WIDGET_KEYSTORE'))
+                storePassword System.getenv('WIDGET_KEYSTORE_PASS')
+                keyAlias 'widget'
+                keyPassword System.getenv('WIDGET_KEYSTORE_PASS')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            if (System.getenv('WIDGET_KEYSTORE')) signingConfig signingConfigs.release
+        }
+    }
+    dependenciesInfo { includeInApk false }
+    testOptions { unitTests { includeAndroidResources true } }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16'
+    testImplementation 'com.squareup.okhttp3:mockwebserver:4.12.0'
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Familien-Widget</string>
+    <string name="widget_name">Familie auf einen Blick</string>
+    <string name="widget_description">Termine, Aufgaben, Einkauf, Geburtstage und mehr aus eurer Familien-App</string>
+    <string name="refresh">Aktualisieren</string>
+</resources>
