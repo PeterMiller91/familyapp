@@ -36,6 +36,9 @@ Handy im Kalender quer drehen oder oben auf den Dreh-Knopf tippen (geht auch mit
 und Titel. Passt nicht alles in einen Tag, steht dort z. B. „+2“; Antippen öffnet den Tag. Die Menüleiste ist im Querformat
 ausgeblendet und kommt beim Zurückdrehen wieder.
 
+**Monat drucken:** Im Querformat in der Monatsansicht auf das Drucker-Symbol tippen. Der ganze Monat kommt auf ein Blatt A4 quer,
+auch Einträge, die am Bildschirm hinter „+2“ stehen. Im Druckdialog lässt sich statt eines Druckers auch „Als PDF speichern“ wählen.
+
 ## Farben für Erinnerungen
 
 Beim Anlegen oder Bearbeiten einer Erinnerung lässt sich eine von zehn Farben wählen. „Wie die Person“ ist voreingestellt.

@@ -541,6 +541,7 @@ function render() {
   } else app.classList.remove('enter');
   render.last = r;
   if (r !== 'kalender') turnFree();
+  if (r !== 'kalender' || UI.calMode !== 'monat') document.body.classList.remove('printing');
   document.body.classList.toggle('calwide', r === 'kalender' && wideCal());
   if (!keepScroll) window.scrollTo(0, 0); else window.scrollTo(0, scroll);
   bindView(r);
@@ -1606,6 +1607,7 @@ function viewCalendar() {
       <button class="icon-btn" data-calnav="1" aria-label="Weiter"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
       ${todayBtn}<span class="grow"></span>
       <div class="seg" role="group" aria-label="Ansicht">${seg('tag', 'Tag')}${seg('woche', 'Woche')}${seg('monat', 'Monat')}${seg('liste', 'Liste')}</div>
+      ${m === 'monat' ? '<button class="icon-btn" data-act="printMonth" aria-label="Monat drucken"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6"/><path d="M7 17H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-3"/><path d="M7 14h10v7H7z"/></svg></button>' : ''}
       ${canTurn() ? turnBtn('Hochformat') : ''}
       <button class="icon-btn cw-add" data-act="caladd" aria-label="Neuer Eintrag"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     </div>
@@ -1662,6 +1664,36 @@ function wideMonth() {
       <span class="n"><b>${+d.slice(8)}</b>${more > 0 ? `<i>+${more}</i>` : ''}</span>${items.slice(0, fit).map((o) => `<span ${pillAttrs(o)}>${o.start ? o.start + ' ' : ''}${h(wideTitle(o))}</span>`).join('')}</button>`;
   }).join('');
   return `<div class="cw-box"><div class="wd">${WD.map((w) => `<span>${w}</span>`).join('')}</div><div class="cw-month">${cells}</div></div>`;
+}
+/* Monat drucken: eigene Seite in A4 quer mit allen Einträgen. Die Schrift wird kleiner, bis alles auf ein Blatt passt;
+   reicht das nicht, steht der Rest eines Tages als „+3 weitere“ da. */
+function printMonth() {
+  const first = UI.calDate.slice(0, 8) + '01', start = monday(first);
+  const last = addDays(first, daysInMonth(+first.slice(0, 4), +first.slice(5, 7) - 1) - 1);
+  const weeks = Math.ceil((diffDays(start, last) + 1) / 7);
+  const perDay = byDate(occurrences(first, last));
+  let el = $('#print');
+  if (!el) { el = document.createElement('div'); el.id = 'print'; document.body.append(el); }
+  const fill = (max) => {
+    el.innerHTML = `<div class="pr-top"><h1>${fmt(first, { month: 'long', year: 'numeric' })}</h1>${legend()}</div>
+      <div class="pr-wd">${WD.map((w) => `<span>${w}</span>`).join('')}</div>
+      <div class="pr-days">${Array.from({ length: weeks * 7 }, (_, i) => {
+        const d = addDays(start, i), items = perDay.get(d) || [];
+        if (d < first || d > last) return '<div class="pr-day out"></div>';
+        const n = items.length > max ? max - 1 : items.length;
+        return `<div class="pr-day ${i % 7 > 4 ? 'we' : ''}"><b>${+d.slice(8)}</b>${items.slice(0, n).map((o) => `<span ${pillAttrs(o)}>${o.start ? `${o.start} ` : ''}${h(wideTitle(o))}</span>`).join('')}${items.length > n ? `<small>+${items.length - n} weitere</small>` : ''}</div>`;
+      }).join('')}</div>`;
+  };
+  const fits = () => el.scrollHeight <= el.clientHeight + 1;
+  const most = Math.max(2, ...[...perDay.values()].map((a) => a.length));
+  el.className = 'fit';
+  fill(most);
+  let size = 10;
+  for (; size >= 7; size -= .5) { el.style.fontSize = size + 'pt'; if (fits()) break; }
+  if (size < 7) { el.style.fontSize = '7pt'; for (let max = most - 1; max >= 2 && !fits(); max--) fill(max); }
+  el.className = '';
+  document.body.classList.add('printing');
+  try { window.print(); } catch (e) { toast('Drucken wird hier nicht unterstützt. Bitte die App im Browser öffnen.'); }
 }
 /* Beim Öffnen steht der Morgen oben; danach bleibt die Stelle, auch wenn sich im Hintergrund etwas ändert */
 function bindWideWeek() {
@@ -1939,6 +1971,7 @@ function bindView(r) {
       return render();
     }
     switch (ds.act) {
+      case 'printMonth': return printMonth();
       case 'turn': return turnCal();
       case 'caladd': return openForm(defaultType());
       case 'install': return doInstall();
