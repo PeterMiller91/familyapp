@@ -23,6 +23,7 @@ const TABLES = [
     'reminders' => [
         'title' => 'text', 'owner' => 'owner', 'date' => 'date!', 'time' => 'time!',
         'repeat' => ['none', 'daily', 'weekly', 'biweekly', 'monthly', 'yearly'], 'note' => 'text',
+        'color' => 'color?', // leer = Farbe der Person
     ],
     'blocks' => [
         'title' => 'text', 'kind' => ['task', 'cat'], 'category' => 'text', 'owner' => 'owner', 'date' => 'date!',
@@ -51,7 +52,7 @@ const DEFAULTS = [
     'shopping' => ['name' => '', 'category' => 'Sonstiges', 'amount' => '', 'done' => 0, 'recipe' => ''],
     'tasks' => ['title' => '', 'note' => '', 'assigned_to' => 0, 'due_date' => '', 'due_time' => '', 'priority' => 'normal', 'repeat' => 'none', 'days' => '', 'status' => 'offen'],
     'events' => ['title' => '', 'kind' => 'termin', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'repeat' => 'none', 'remind' => 'none', 'birth_year' => '', 'note' => ''],
-    'reminders' => ['title' => '', 'owner' => 0, 'date' => '', 'time' => '09:00', 'repeat' => 'none', 'note' => ''],
+    'reminders' => ['title' => '', 'owner' => 0, 'date' => '', 'time' => '09:00', 'repeat' => 'none', 'note' => '', 'color' => ''],
     'blocks' => ['title' => '', 'kind' => 'cat', 'category' => '', 'owner' => 0, 'date' => '', 'start_time' => '', 'end_time' => '', 'color_by' => 'person', 'repeat' => 'none', 'days' => '', 'remind' => 'none', 'note' => '', 'task_id' => 0],
     'categories' => ['name' => '', 'color' => '#0D9488'],
     'recipes' => ['name' => '', 'diet' => 'vegetarisch', 'meals' => ['mittag', 'abend'], 'time' => 30, 'kcal' => 0, 'kid' => 0, 'ing' => [], 'steps' => [], 'source' => 'own'],
@@ -261,9 +262,9 @@ function clean(string $table, array $input, array $userIds): array
             $list = array_values(array_unique(array_filter(array_map('intval', explode(',', (string)($v ?? ''))), fn($d) => $d >= 1 && $d <= 7)));
             sort($list);
             $out[$field] = implode(',', $list);
-        } elseif ($rule === 'color') {
+        } elseif ($rule === 'color' || $rule === 'color?') {
             $s = (string)($v ?? '');
-            if (!preg_match('/^#[0-9A-Fa-f]{6}$/', $s)) fail('Ungültige Farbe');
+            if (!($s === '' && $rule === 'color?') && !preg_match('/^#[0-9A-Fa-f]{6}$/', $s)) fail('Ungültige Farbe');
             $out[$field] = strtoupper($s);
         } elseif ($rule === 'ean') {
             $s = preg_replace('/\D/', '', (string)($v ?? ''));
@@ -416,7 +417,7 @@ function widgetData(int $me, array $users): array
         }
         foreach ($reminders as $r) {
             if ($routine($r['repeat']) || !fallsOn($r['date'], $r['repeat'], $d)) continue;
-            $out[] = [$r['time'], ['t' => '🔔 ' . $r['title'], 's' => $r['time'] . ' · ' . $who($r['owner']), 'c' => $color($r['owner']), 'go' => '#erinnerungen']];
+            $out[] = [$r['time'], ['t' => '🔔 ' . $r['title'], 's' => $r['time'] . ' · ' . $who($r['owner']), 'c' => $r['color'] ?: $color($r['owner']), 'go' => '#erinnerungen']];
         }
         usort($out, fn($a, $b) => strcmp($a[0], $b[0]));
         return array_column($out, 1);

@@ -77,7 +77,7 @@ const LOCAL_DEFAULTS = {
   shopping: { name: '', category: 'Sonstiges', amount: '', done: 0 },
   tasks: { title: '', note: '', assigned_to: 0, due_date: '', due_time: '', priority: 'normal', repeat: 'none', status: 'offen' },
   events: { kind: 'termin', owner: 0, start_time: '', end_time: '', repeat: 'none', remind: 'none', birth_year: '', note: '' },
-  reminders: { owner: 0, time: '09:00', repeat: 'none', note: '' },
+  reminders: { owner: 0, time: '09:00', repeat: 'none', note: '', color: '' },
   blocks: { kind: 'cat', category: '', owner: 0, color_by: 'person', repeat: 'none', remind: 'none', note: '', task_id: 0 },
   categories: { color: '#0D9488' },
   recipes: { diet: 'vegetarisch', meals: ['mittag', 'abend'], time: 30, kcal: 0, kid: 0, ing: [], steps: [], source: 'own' },
@@ -373,7 +373,7 @@ function occurrences(from, to) {
   }
   for (const r of S.reminders) {
     for (const d of expand(r.date, r.repeat, from, to)) {
-      out.push({ date: d, start: r.time, end: '', title: 'Erinnerung: ' + r.title, owner: +r.owner, c: cls(r.owner), table: 'reminders', item: r, rem: true });
+      out.push({ date: d, start: r.time, end: '', title: 'Erinnerung: ' + r.title, owner: +r.owner, c: cls(r.owner), table: 'reminders', item: r, rem: true, color: r.color || '' });
     }
   }
   out.sort((a, b) => cmp(a.date, b.date) || cmp((a.start || ''), b.start || '') || (b.bday ? 1 : 0) - (a.bday ? 1 : 0));
@@ -1818,7 +1818,7 @@ function calDay() {
     const w = `(100% - 52px) / ${n}`;
     return `<button class="tev p${o.c}${blkC(o)}${o.done ? ' done' : ''}" data-open="${o.table}:${o.item.id}" style="top:${s / 60 * H}px;height:${Math.max(22, (e - s) / 60 * H - 2)}px;left:calc(52px + ${w} * ${col});width:calc(${w} - 4px);${blkS(o)}">
       ${o.block ? `<span class="t">${(UI.colorMode || o.item.color_by) === 'cat' ? avatar(o.owner) : ''}<b>${h(o.title)}</b></span><span class="m">${timeLabel(o)}${o.ask ? ' · angefragt' : ''}${o.cat && o.cat !== o.title ? ' · ' + h(o.cat) : ''} · ${h(uname(o.owner))}</span>`
-        : `<b>${h(o.title)}</b> · ${timeLabel(o)} · ${h(uname(o.owner))}`}</button>`;
+        : `<span><b>${h(o.title)}</b> · ${timeLabel(o)} · ${h(uname(o.owner))}</span>`}</button>`;
   }).join('');
   const nowM = new Date().getHours() * 60 + new Date().getMinutes();
   const nowLine = d === today() ? `<div class="now" style="top:${nowM / 60 * H - 5}px"><b></b><i></i></div>` : '';
@@ -1858,7 +1858,7 @@ function viewReminders() {
   <div class="section-title">Erinnerungen</div>
   <div class="list">${rem.length ? rem.map(({ r, n }) => `
     <button class="li" data-open="reminders:${r.id}" style="width:100%;border-left:0;border-right:0;border-top:0;background:none;text-align:left;${n ? '' : 'opacity:.55'}">
-      <span class="ico" style="background:var(--u${cls(r.owner)}bg);color:var(--u${cls(r.owner)})">${clockSvg}</span>
+      <span class="ico" style="${r.color ? `background:color-mix(in srgb, ${r.color} 15%, #fff);color:${r.color}` : `background:var(--u${cls(r.owner)}bg);color:var(--u${cls(r.owner)})`}">${clockSvg}</span>
       <span class="grow"><span class="name" style="display:block;font-weight:600">${h(r.title)}</span>
       <span class="meta">${n ? relDay(n) + ', ' + r.time : 'abgelaufen'}${r.repeat !== 'none' ? ' · ' + repLabel(r.repeat) : ''} · ${h(uname(r.owner))}</span></span>
     </button>`).join('') : '<div class="li"><span class="empty">Noch keine Erinnerungen.</span></div>'}</div>`;
@@ -2288,6 +2288,9 @@ function formFields(type, it, d) {
     <div class="frow"><label class="field"><span>Datum</span><input type="date" name="date" value="${v('date', d)}" required></label>
     <label class="field"><span>Uhrzeit</span><input type="time" name="time" value="${v('time', '09:00')}" required></label></div>
     <label class="field"><span>Wiederholen</span><select name="repeat">${opts(REPEAT, it.repeat || 'none')}</select></label>
+    <div class="field"><span>Farbe</span><div role="radiogroup" aria-label="Farbe">
+      <div class="chips" style="margin-bottom:12px"><label class="chip" style="--bc:var(--primary)"><input type="radio" name="color" value="" ${it.color ? '' : 'checked'}>Wie die Person</label></div>
+      <div class="swatches">${swatches(it.color)}</div></div></div>
     ${note}</div>`;
 }
 
@@ -2323,12 +2326,13 @@ function collect(type, fd) {
     return { table: 'events', item: { kind: 'geburtstag', title: g('title'), owner: +g('owner'), date: g('date'), birth_year: g('date').slice(0, 4), start_time: '', end_time: '', repeat: 'yearly', remind: g('remind'), note: g('note') } };
   }
   if (!g('time')) return { error: 'Bitte eine Uhrzeit wählen' };
-  return { table: 'reminders', item: { title: g('title'), owner: +g('owner'), date: g('date'), time: g('time'), repeat: g('repeat'), note: g('note') } };
+  return { table: 'reminders', item: { title: g('title'), owner: +g('owner'), date: g('date'), time: g('time'), repeat: g('repeat'), color: g('color'), note: g('note') } };
 }
 
 /* ---------- Kategorien verwalten ---------- */
 const CAT_COLORS = ['#0D9488', '#16A34A', '#65A30D', '#CA8A04', '#EA580C', '#DC2626', '#DB2777', '#9333EA', '#0284C7', '#475569'];
 const CAT_NAMES = ['Petrol', 'Grün', 'Hellgrün', 'Senf', 'Orange', 'Rot', 'Pink', 'Lila', 'Himmelblau', 'Schiefer'];
+const swatches = (cur) => CAT_COLORS.map((c, i) => `<label class="sw" style="--bc:${c}"><input type="radio" name="color" value="${c}" aria-label="${CAT_NAMES[i]}" ${c === cur ? 'checked' : ''}></label>`).join('');
 function openCategories(back, editId = 0) {
   const cats = S.categories || [];
   const ed = cats.find((c) => +c.id === +editId);
@@ -2345,7 +2349,7 @@ function openCategories(back, editId = 0) {
     <div class="card stack" style="margin-top:14px">
       <b>${ed ? 'Kategorie bearbeiten' : 'Neue Kategorie'}</b>
       <label class="field"><span>Name</span><input name="name" value="${h(ed?.name || '')}" placeholder="z. B. Kinder, Auto, Lernen" maxlength="30"></label>
-      <div class="field"><span>Farbe</span><div class="swatches" role="radiogroup" aria-label="Farbe">${CAT_COLORS.map((c, i) => `<label class="sw" style="--bc:${c}"><input type="radio" name="color" value="${c}" aria-label="${CAT_NAMES[i]}" ${c === color ? 'checked' : ''}></label>`).join('')}</div></div>
+      <div class="field"><span>Farbe</span><div class="swatches" role="radiogroup" aria-label="Farbe">${swatches(color)}</div></div>
       <p class="error" id="catErr" hidden></p>
       <button class="btn primary block" type="submit">${ed ? 'Änderung speichern' : 'Kategorie hinzufügen'}</button>
       ${ed ? '<button type="button" class="link" id="catNew" style="align-self:center">Abbrechen</button>' : ''}

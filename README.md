@@ -36,6 +36,11 @@ Handy im Kalender quer drehen oder oben auf den Dreh-Knopf tippen (geht auch mit
 und Titel. Passt nicht alles in einen Tag, steht dort z. B. „+2“; Antippen öffnet den Tag. Die Menüleiste ist im Querformat
 ausgeblendet und kommt beim Zurückdrehen wieder.
 
+## Farben für Erinnerungen
+
+Beim Anlegen oder Bearbeiten einer Erinnerung lässt sich eine von zehn Farben wählen. „Wie die Person“ ist voreingestellt.
+Die Farbe gilt in der Erinnerungsliste, im Kalender, auf der Startseite und im Android-Widget.
+
 ## Rezepte
 
 Im Tab **Rezepte** stellst du ein: Ernährung (vegan, vegetarisch, pescetarisch, omnivor), Personen,
