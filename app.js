@@ -2583,7 +2583,7 @@ function toast(msg) {
   const host = sheet.open && !sheet.classList.contains('closing') ? sheet : document.body;
   if (toastBox.parentNode !== host) host.append(toastBox);
   toastBox.append(el);
-  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 260); }, 3300);
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 260); }, 2000);
 }
 
 async function askNotify() {
