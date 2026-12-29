@@ -541,6 +541,7 @@ function render() {
   } else app.classList.remove('enter');
   render.last = r;
   if (r !== 'kalender') turnFree();
+  if (r !== 'kalender' || !wideCal()) UI.calFilter = false;
   if (r !== 'kalender' || UI.calMode !== 'monat') document.body.classList.remove('printing');
   document.body.classList.toggle('calwide', r === 'kalender' && wideCal());
   if (!keepScroll) window.scrollTo(0, 0); else window.scrollTo(0, scroll);
@@ -1601,17 +1602,18 @@ function viewCalendar() {
   if (wideCal()) {
     if (m === 'woche') { const mo = monday(d), su = addDays(mo, 6); sub = `KW ${isoWeek(mo)} · ${mo.slice(0, 7) === su.slice(0, 7) ? +mo.slice(8) + '.' : fmt(mo, { day: 'numeric', month: 'short' })} – ${fmt(su, { day: 'numeric', month: 'short' })}`; }
     if (m === 'tag') sub = fmtShort(d);
+    if (m === 'monat' && innerWidth <= 760) sub = fmt(d, { month: 'short', year: 'numeric' });
     return `<div class="cw-top">
       <button class="icon-btn" data-calnav="-1" aria-label="Zurück"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
       <h2>${sub}</h2>
       <button class="icon-btn" data-calnav="1" aria-label="Weiter"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
       ${todayBtn}<span class="grow"></span>
       <div class="seg" role="group" aria-label="Ansicht">${seg('tag', 'Tag')}${seg('woche', 'Woche')}${seg('monat', 'Monat')}${seg('liste', 'Liste')}</div>
-      ${m === 'monat' ? '<button class="icon-btn" data-act="printMonth" aria-label="Monat drucken"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6"/><path d="M7 17H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-3"/><path d="M7 14h10v7H7z"/></svg></button>' : ''}
+      ${m === 'monat' ? filterBtn() + '<button class="icon-btn" data-act="printMonth" aria-label="Monat drucken"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 9V3h10v6"/><path d="M7 17H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-3"/><path d="M7 14h10v7H7z"/></svg></button>' : ''}
       ${canTurn() ? turnBtn('Hochformat') : ''}
       <button class="icon-btn cw-add" data-act="caladd" aria-label="Neuer Eintrag"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
     </div>
-    ${m === 'monat' ? wideMonth() : m === 'woche' ? wideWeek() : `<div class="cw-page">${m === 'liste' ? calList() : calDay()}</div>`}`;
+    ${m === 'monat' ? wideMonth() + (UI.calFilter ? filterMenu() : '') : m === 'woche' ? wideWeek() : `<div class="cw-page">${m === 'liste' ? calList() : calDay()}</div>`}`;
   }
   return `${header('Kalender', '', `<span class="cal-head">${canTurn() ? turnBtn('Querformat') : ''}${todayBtn}</span>`)}
   <div class="seg" role="group" aria-label="Ansicht">${seg('tag', 'Tag')}${seg('woche', 'Woche')}${seg('monat', 'Monat')}${seg('liste', 'Liste')}</div>
@@ -1651,11 +1653,27 @@ function wideWeek() {
   return `<div class="cw-box"><div class="cw-row cw-head"><span></span>${heads}</div>${all}
     <div class="cw-scroll" id="cwScroll" data-week="${mo}"><div class="cw-row cw-grid" style="height:${24 * WH}px;--wh:${WH}px"><div class="cw-hours">${hours}</div>${cols}</div></div></div>`;
 }
+/* Monat quer: Termine, Aufgaben und Erinnerungen einzeln ausblenden (merkt sich dieses Gerät, gilt auch beim Drucken).
+   Eingeplante Aufgaben zählen als Aufgabe, reine Kategorie-Blöcke als Termin; Geburtstage bleiben immer stehen. */
+const CAL_KINDS = { termin: 'Termine', aufgabe: 'Aufgaben', erinnerung: 'Erinnerungen' };
+const calHidden = () => (localStorage.getItem('calHide') || '').split(',').filter((k) => CAL_KINDS[k]);
+const calKind = (o) => (o.bday ? '' : o.rem ? 'erinnerung' : o.task || (o.block && (o.item.kind === 'task' || +o.item.task_id)) ? 'aufgabe' : 'termin');
+const monthOccurrences = (from, to) => { const hide = calHidden(); return occurrences(from, to).filter((o) => !hide.includes(calKind(o))); };
+const hiddenLabel = () => calHidden().map((k) => CAL_KINDS[k]).join(', ');
+function filterBtn() {
+  const hide = calHidden();
+  return `<button class="icon-btn cw-fbtn ${hide.length ? 'on' : ''}" data-act="calfilter" aria-expanded="${!!UI.calFilter}" aria-label="Einträge ein- und ausblenden${hide.length ? ', ausgeblendet: ' + hiddenLabel() : ''}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>${hide.length ? '<path d="M4 20L20 4"/>' : ''}</svg></button>`;
+}
+function filterMenu() {
+  const hide = calHidden();
+  return `<div class="cw-fback" data-act="calfilter"></div>
+  <div class="cw-filter" role="group" aria-label="Im Monat anzeigen"><b>Im Monat anzeigen</b>${Object.entries(CAL_KINDS).map(([k, l]) => `<button data-calkind="${k}" role="switch" aria-checked="${!hide.includes(k)}"><span>${l}</span><i></i></button>`).join('')}</div>`;
+}
 function wideMonth() {
   const first = UI.calDate.slice(0, 8) + '01', start = monday(first), t = today();
   const last = addDays(first, daysInMonth(+first.slice(0, 4), +first.slice(5, 7) - 1) - 1);
   const weeks = Math.ceil((diffDays(start, last) + 1) / 7);
-  const perDay = byDate(occurrences(start, addDays(start, weeks * 7 - 1)));
+  const perDay = byDate(monthOccurrences(start, addDays(start, weeks * 7 - 1)));
   // So viele Zeilen, wie in ein Feld passen; der Rest steht als „+2“ neben dem Datum
   const fit = Math.max(1, Math.floor(((innerHeight - 78) / weeks - 18) / 16));
   const cells = Array.from({ length: weeks * 7 }, (_, i) => {
@@ -1671,11 +1689,11 @@ function printMonth() {
   const first = UI.calDate.slice(0, 8) + '01', start = monday(first);
   const last = addDays(first, daysInMonth(+first.slice(0, 4), +first.slice(5, 7) - 1) - 1);
   const weeks = Math.ceil((diffDays(start, last) + 1) / 7);
-  const perDay = byDate(occurrences(first, last));
+  const perDay = byDate(monthOccurrences(first, last));
   let el = $('#print');
   if (!el) { el = document.createElement('div'); el.id = 'print'; document.body.append(el); }
   const fill = (max) => {
-    el.innerHTML = `<div class="pr-top"><h1>${fmt(first, { month: 'long', year: 'numeric' })}</h1>${legend()}</div>
+    el.innerHTML = `<div class="pr-top"><h1>${fmt(first, { month: 'long', year: 'numeric' })}${calHidden().length ? `<small>ohne ${hiddenLabel()}</small>` : ''}</h1>${legend()}</div>
       <div class="pr-wd">${WD.map((w) => `<span>${w}</span>`).join('')}</div>
       <div class="pr-days">${Array.from({ length: weeks * 7 }, (_, i) => {
         const d = addDays(start, i), items = perDay.get(d) || [];
@@ -1949,7 +1967,7 @@ function bindView(r) {
   if (r === 'budget' && budgetMine()) bindBudget();
   $('#fab').hidden = (r === 'budget' && budgetMine()) || !!(UI.sel && r === 'kalender') || (r === 'rezepte' && (UI.rzView === 'detail' || UI.rzView === 'swipe'));
   app.onclick = async (ev) => {
-    const b = ev.target.closest('[data-rz],[data-act],[data-open],[data-del],[data-filter],[data-cmode],[data-listfilter],[data-calmode],[data-calnav],[data-day],[data-gotoday]');
+    const b = ev.target.closest('[data-rz],[data-act],[data-open],[data-del],[data-filter],[data-cmode],[data-listfilter],[data-calmode],[data-calkind],[data-calnav],[data-day],[data-gotoday]');
     if (!b) return;
     const ds = b.dataset;
     if (ds.rz) return recipeAction(ds.rz, ds.v, b);
@@ -1959,6 +1977,12 @@ function bindView(r) {
     if (ds.cmode) { UI.colorMode = UI.colorMode === ds.cmode ? '' : ds.cmode; localStorage.setItem('colorMode', UI.colorMode); return render(); }
     if (ds.listfilter) { UI.listFilter = ds.listfilter; localStorage.setItem('listFilter', ds.listfilter); return render(); }
     if (ds.calmode) { if (ds.calmode === 'liste' && UI.calMode !== 'liste') UI.calDate = today(); UI.calMode = ds.calmode; localStorage.setItem('calMode', ds.calmode); return render(); }
+    if (ds.calkind) {
+      const hide = calHidden();
+      localStorage.setItem('calHide', (hide.includes(ds.calkind) ? hide.filter((k) => k !== ds.calkind) : [...hide, ds.calkind]).join(','));
+      render();
+      return $(`[data-calkind="${ds.calkind}"]`)?.focus({ preventScroll: true });
+    }
     if (ds.day) { if (UI.calDate === ds.day) { UI.calMode = 'tag'; } UI.calDate = ds.day; return render(); }
     if (ds.gotoday) { UI.calDate = ds.gotoday; UI.calMode = 'tag'; return render(); }
     if (ds.calnav) {
@@ -1971,6 +1995,7 @@ function bindView(r) {
       return render();
     }
     switch (ds.act) {
+      case 'calfilter': UI.calFilter = !UI.calFilter; return render();
       case 'printMonth': return printMonth();
       case 'turn': return turnCal();
       case 'caladd': return openForm(defaultType());
