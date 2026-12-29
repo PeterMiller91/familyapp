@@ -2498,7 +2498,7 @@ function openSettings() {
 }
 
 /* ---------- Daten übernehmen: von einer anderen Familien-App oder aus einer Sicherungsdatei ---------- */
-const IMPORT_NAMES = { shopping: 'Einkäufe', tasks: 'Aufgaben', events: 'Termine & Geburtstage', reminders: 'Erinnerungen', blocks: 'Zeitblöcke', categories: 'Kategorien', pantry: 'Vorrat', budget: 'Buchungen' };
+const IMPORT_NAMES = { shopping: 'Einkäufe', tasks: 'Aufgaben', events: 'Termine & Geburtstage', reminders: 'Erinnerungen', blocks: 'Zeitblöcke', categories: 'Kategorien', pantry: 'Vorrat', chores: 'Haushaltsvorschläge', budget: 'Buchungen' };
 function openImport() {
   const radio = (name, val, cur, label) => `<label><input type="radio" name="${name}" value="${val}" ${cur === val ? 'checked' : ''}><span>${label}</span></label>`;
   openSheet(`<form novalidate>
@@ -3519,30 +3519,117 @@ const budgetCard = () => (budgetMine() ? `<a href="#budget" class="card bd-start
 const PL_PX = 44, PL_SLOT = 30;
 let PL = null;
 const plMin = (t) => { const m = toMin(t); return m === 1439 ? 1440 : m; };
-const plTask = (id) => S.tasks.find((t) => +t.id === +id);
+const plTask = (id) => PL?.fresh.get(+id) || S.tasks.find((t) => +t.id === +id);
 const plDur = (m) => (m < 60 ? `${m} Min.` : `${String(m / 60).replace('.', ',')} Std.`);
 function openPlan() {
   const date = UI.calDate;
   const mine = (b) => b.from_task && !b.done && b.date === date && (b.repeat || 'none') === 'none' && +b.id > 0 && linkedTask(b) && linkedTask(b).status !== 'erledigt';
   const items = (S.blocks || []).filter(mine).map((b) => ({ task: +b.task_id, block: +b.id, own: true, owner: +b.owner, s: plMin(b.start_time), e: plMin(b.end_time) }));
-  PL = { date, items, own: items.map((x) => ({ ...x })), sel: 0, tab: 0 };
-  const cols = [me(), other()];
-  openSheet(`<div class="plan">
-    <div class="sheet-head"><div><h2>Aufgaben verteilen</h2><span class="meta">${fmtLong(date)}</span></div><button type="button" id="plX" class="pl-x" aria-label="Schließen">×</button></div>
-    <div class="pl-tray" id="plTray"></div>
-    <div class="pl-heads">${cols.map((id) => `<span>${avatar(id)}<b>${h(ownerLabel(id))}</b><small id="plSum${id}"></small></span>`).join('')}</div>
-    <div id="plAll"></div>
-    <div class="pl-scroll" id="plScroll"><div class="pl-grid" id="plGrid"></div></div>
-    <div id="plFoot"></div></div>`);
+  PL = { date, items, own: items.map((x) => ({ ...x })), sel: 0, tab: 0, view: '', area: '', fresh: new Map() };
+  if (!plTray().length) PL.tab = 1;
+  openSheet('<div class="plan"></div>');
   sheet.guard = () => !plChanges() || confirm('Nicht gespeicherte Verteilung verwerfen?');
-  $('#plX').addEventListener('click', () => { if (sheet.guard()) sheet.close(); });
-  plRender();
-  const first = Math.min(...items.map((x) => x.s), date === today() ? new Date().getHours() * 60 : 480);
-  $('#plScroll').scrollTop = Math.max(0, first / 60 * PL_PX - 20);
   const box = $('.plan', sheet);
   box.addEventListener('pointerdown', plDown);
   box.addEventListener('click', plClick);
   box.addEventListener('change', (ev) => { if (ev.target.id === 'plStart' && ev.target.value) plSet((x) => { const len = x.e - x.s; return plPut(x, x.owner, Math.round(toMin(ev.target.value) / PL_SLOT) * PL_SLOT, len); }); });
+  plShow();
+}
+/* Grundgerüst des Tagesplans; auch nach der Liste „Vorschläge“ */
+function plShow() {
+  const cols = [me(), other()], { date, items } = PL;
+  PL.view = '';
+  $('.plan', sheet).innerHTML = `
+    <div class="sheet-head"><div><h2>Aufgaben verteilen</h2><span class="meta">${fmtLong(date)}</span></div><button type="button" data-pa="close" id="plX" class="pl-x" aria-label="Schließen">×</button></div>
+    <div class="pl-tray" id="plTray"></div>
+    <div class="pl-heads">${cols.map((id) => `<span>${avatar(id)}<b>${h(ownerLabel(id))}</b><small id="plSum${id}"></small></span>`).join('')}</div>
+    <div id="plAll"></div>
+    <div class="pl-scroll" id="plScroll"><div class="pl-grid" id="plGrid"></div></div>
+    <div id="plFoot"></div>`;
+  plRender();
+  const first = Math.min(...items.map((x) => x.s), date === today() ? new Date().getHours() * 60 : 480);
+  $('#plScroll').scrollTop = Math.max(0, first / 60 * PL_PX - 20);
+}
+/* ---------- Haushaltsvorschläge: Erst beim Einplanen wird daraus eine Aufgabe ---------- */
+const CHORE_AREAS = ['Küche', 'Bad', 'Wäsche', 'Böden', 'Wohnräume', 'Draußen', 'Sonstiges'];
+const CHORE_EVERY = { 1: 'täglich', 2: 'alle 2 Tage', 3: 'etwa 2× pro Woche', 7: 'wöchentlich', 14: 'alle 2 Wochen', 30: 'monatlich', 60: 'alle 2 Monate', 90: 'alle 3 Monate', 180: 'halbjährlich', 365: 'jährlich' };
+const choreEvery = (n) => CHORE_EVERY[n] || `alle ${n} Tage`;
+const agoText = (n) => (n <= 0 ? 'heute' : n === 1 ? 'gestern' : n < 21 ? `vor ${n} Tagen` : n < 60 ? `vor ${Math.round(n / 7)} Wochen` : `vor ${Math.round(n / 30)} Monaten`);
+/* Fällig am geplanten Tag? Ohne „zuletzt“ ist nur der übliche Abstand bekannt */
+const choreRatio = (c) => (c.last ? diffDays(c.last, PL.date) / c.every : 0);
+const choreDue = (c) => choreRatio(c) >= 1;
+const choreSub = (c) => (c.last ? 'zuletzt ' + agoText(diffDays(c.last, today())) : choreEvery(+c.every));
+const sameTitle = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+const choreTasks = (c) => S.tasks.filter((t) => t.status !== 'erledigt' && (t.chore ? t.chore === c.key : sameTitle(t.title, c.title)));
+const choreItem = (c) => PL.items.find((x) => { const t = plTask(x.task); return t && (t.chore ? t.chore === c.key : sameTitle(t.title, c.title)); });
+const choreSort = (a, b) => choreDue(b) - choreDue(a) || (choreDue(a) ? choreRatio(b) - choreRatio(a) : a.every - b.every);
+/* Vorläufige Nummer für den Tagesplan, bis der Server die Aufgabe anlegt */
+function choreId(c) {
+  for (const [id, t] of PL.fresh) if (t.chore === c.key) return id;
+  const id = -(PL.fresh.size + 1);
+  PL.fresh.set(id, { id, chore: c.key, title: c.title, mins: +c.mins, assigned_to: me(), status: 'offen' });
+  return id;
+}
+function plIdeas() {
+  const month = +PL.date.slice(5, 7);
+  return (S.chores || []).filter((c) => !+c.hidden && (!c.last || choreDue(c)) && (!c.months?.length || c.months.includes(month)) && !choreItem(c) && !choreTasks(c).length)
+    .sort(choreSort).slice(0, 12);
+}
+function plAll() {
+  PL.view = 'all';
+  const all = (S.chores || []).filter((c) => !+c.hidden), off = (S.chores || []).filter((c) => +c.hidden);
+  const keep = $('#plList')?.scrollTop || 0, keepX = $('.pl-areas', sheet)?.scrollLeft || 0;
+  const row = (c) => {
+    const it = choreItem(c), open = choreTasks(c)[0], b = open && (S.blocks || []).find((x) => +x.task_id === +open.id && !x.done);
+    const note = it ? `eingeplant ${minLabel(it.s)}` : b ? `schon geplant: ${relDay(b.date)}` : open ? 'steht in euren Aufgaben' : choreSub(c);
+    const fix = !it && b && b.date === PL.date;
+    return `<div class="pl-row"><span class="pl-ico" aria-hidden="true">${h(c.icon)}</span><button type="button" class="pl-name" data-pa="edit" data-k="${h(c.key)}" aria-label="${h(c.title)} anpassen"><b>${h(c.title)}</b><small class="${!it && !open && choreDue(c) ? 'due' : ''}">${note} · ${plDur(+c.mins)}</small></button>
+      ${fix ? '' : `<button type="button" class="pl-plus ${it ? 'on' : ''}" data-pa="pick" data-k="${h(c.key)}" aria-pressed="${!!it}" aria-label="${h(c.title)} ${it ? 'zurücklegen' : 'einplanen'}">${it ? '✓' : '+'}</button>`}</div>`;
+  };
+  const part = (name, list) => (list.length ? `<div class="section-title">${name}</div><div class="list">${list.map(row).join('')}</div>` : '');
+  const due = all.filter(choreDue).sort(choreSort);
+  const body = PL.area ? part(PL.area, all.filter((c) => c.area === PL.area).sort(choreSort))
+    : part('Gerade dran', due) + CHORE_AREAS.map((a) => part(a, all.filter((c) => c.area === a && !choreDue(c)).sort(choreSort))).join('');
+  $('.plan', sheet).innerHTML = `<div class="sheet-head"><button type="button" data-pa="undo">Abbrechen</button><h2>Vorschläge</h2><button type="button" class="save" data-pa="done">Fertig</button></div>
+    <div class="pl-areas">${['', ...CHORE_AREAS].map((a) => `<button type="button" data-pa="area" data-k="${a}" aria-pressed="${PL.area === a}">${a || 'Alle'}</button>`).join('')}</div>
+    <div class="pl-list" id="plList">${body || '<p class="empty">Hier gibt es noch keine Vorschläge.</p>'}
+      ${off.length && !PL.area ? `<div class="section-title">Ausgeblendet</div><div class="list">${off.map((c) => `<div class="pl-row"><span class="pl-ico" aria-hidden="true">${h(c.icon)}</span><span class="pl-name"><b>${h(c.title)}</b></span><button type="button" class="link" data-pa="show" data-k="${h(c.key)}">Einblenden</button></div>`).join('')}</div>` : ''}</div>
+    <button type="button" class="btn block" data-pa="edit" data-k="">+ Eigenen Vorschlag anlegen</button>`;
+  $('#plList').scrollTop = keep;
+  $('.pl-areas', sheet).scrollLeft = keepX;
+}
+function plEdit(key) {
+  PL.view = 'edit'; PL.key = key;
+  const c = (S.chores || []).find((x) => x.key === key) || { title: '', area: PL.area || 'Sonstiges', every: 7, mins: 30 };
+  const every = CHORE_EVERY[c.every] ? CHORE_EVERY : { ...CHORE_EVERY, [c.every]: choreEvery(c.every) };
+  const mins = Object.fromEntries([...new Set([30, 60, 90, 120, 180, +c.mins])].sort((a, b) => a - b).map((m) => [m, plDur(m)]));
+  $('.plan', sheet).innerHTML = `<div class="sheet-head"><button type="button" data-pa="list">Zurück</button><h2>${key ? 'Vorschlag anpassen' : 'Eigener Vorschlag'}</h2><button type="button" class="save" data-pa="keep">Speichern</button></div>
+    <div class="stack pl-form">
+      <label class="field"><span>Name</span><input id="chTitle" maxlength="80" value="${h(c.title)}" placeholder="z. B. Aquarium reinigen"></label>
+      <label class="field"><span>Bereich</span><select id="chArea">${listOpts(CHORE_AREAS, c.area)}</select></label>
+      <div class="frow"><label class="field"><span>Wie oft</span><select id="chEvery">${opts(every, c.every)}</select></label>
+      <label class="field"><span>Dauer</span><select id="chMins">${opts(mins, c.mins)}</select></label></div>
+      <span class="hint">Gilt für euch beide.${c.last ? ` Zuletzt erledigt: ${agoText(diffDays(c.last, today()))}.` : ''}</span>
+      ${key ? `<button type="button" class="btn block" data-pa="hide">Ausblenden</button>${c.ref ? '' : '<button type="button" class="btn danger block" data-pa="drop">Löschen</button>'}` : ''}
+    </div>`;
+}
+/* Änderungen an Vorschlägen gehen direkt an den Server, der Tagesplan bleibt offen */
+async function choreSend(action, body) {
+  if (PL.busy) return false;
+  const p = PL;
+  p.busy = true;
+  try { S = await api(action, body); return PL === p && sheet.open; }
+  catch (e) { toast(e.offline ? 'Dafür brauchst du Internet.' : e.message); return false; }
+  finally { p.busy = false; }
+}
+function chorePick(key) {
+  const c = S.chores.find((x) => x.key === key), it = choreItem(c);
+  if (it) PL.items = PL.items.filter((x) => x !== it);
+  else {
+    const open = plTray().find((t) => choreTasks(c).includes(t));
+    plAdd(open ? +open.id : choreId(c));
+  }
+  plAll();
 }
 /* Offene Aufgaben ohne Zeitblock; Liegengebliebenes von früheren Tagen lässt sich neu einplanen */
 function plTray() {
@@ -3590,13 +3677,17 @@ const plPos = (owner, s, e) => {
   return `top:${s / 60 * PL_PX + 1}px;height:${(e - s) / 60 * PL_PX - 2}px;left:${+owner === other() ? `calc(52px + ${w})` : '46px'};width:${+owner === 0 ? 'calc(100% - 46px)' : `calc(${w})`};--bc:${pcolor(owner)}`;
 };
 function plRender() {
-  const tray = plTray(), t0 = today(), keep = $('.pl-chips', sheet)?.scrollLeft || 0;
-  $('#plTray').innerHTML = `<div class="row-between"><b>${tray.length ? `${tray.length} offene ${tray.length === 1 ? 'Aufgabe' : 'Aufgaben'}` : 'Keine offenen Aufgaben übrig'}</b><span class="meta">${tray.length ? 'ziehen oder antippen' : ''}</span></div>
+  if (PL.view) return;
+  const tray = plTray(), ideas = PL.tab ? plIdeas() : [], t0 = today(), keep = $('.pl-chips', sheet)?.scrollLeft || 0;
+  const tabs = `<div class="pl-tabs" role="group" aria-label="Auswahl">${[`Offene Aufgaben${tray.length ? ' · ' + tray.length : ''}`, 'Vorschläge'].map((l, i) => `<button type="button" data-pa="tab" data-v="${i}" aria-pressed="${PL.tab === i}">${l}</button>`).join('')}</div>`;
+  $('#plTray').innerHTML = tabs + (PL.tab ? `<div class="row-between"><b>${ideas.some(choreDue) ? 'Im Haushalt gerade dran' : 'Fällt im Haushalt an'}</b><button type="button" class="link" data-pa="all">Alle ansehen</button></div>
+    ${ideas.length ? `<div class="pl-chips" style="--rows:${Math.min(innerHeight < 720 ? 2 : 3, Math.ceil(ideas.length / 2))}">${ideas.map((c) => `<button type="button" class="pl-chip" data-pt="${choreId(c)}"><span class="pl-ico" aria-hidden="true">${h(c.icon)}</span><span><b>${h(c.title)}</b><small class="${choreDue(c) ? 'due' : ''}">${choreSub(c)}</small></span></button>`).join('')}</div>` : '<p class="meta" style="margin:4px 0 0">Gerade ist nichts dran. Unter „Alle ansehen“ findest du alles.</p>'}`
+    : `<div class="row-between"><b>${tray.length ? `${tray.length} offene ${tray.length === 1 ? 'Aufgabe' : 'Aufgaben'}` : 'Keine offenen Aufgaben übrig'}</b><span class="meta">${tray.length ? 'ziehen oder antippen' : ''}</span></div>
     ${tray.length ? `<div class="pl-chips" style="--rows:${Math.min(3, Math.ceil(tray.length / 2))}">${tray.map((t) => {
       const b = plannedBlock(t), late = t.due_date && t.due_date < t0;
       const sub = b && b.date < t0 ? `<span class="overdue">war ${relDay(b.date)} geplant</span>` : t.due_date ? `<span class="${late ? 'overdue' : ''}">${late ? 'überfällig' : 'fällig ' + relDay(t.due_date)}</span>` : 'ohne Datum';
       return `<button type="button" class="pl-chip" data-pt="${t.id}"><i aria-hidden="true"></i><span><b>${h(t.title)}</b><small>${sub}</small></span>${avatar(t.assigned_to)}</button>`;
-    }).join('')}</div>` : ''}`;
+    }).join('')}</div>` : ''}`);
   if (keep) $('.pl-chips', sheet).scrollLeft = keep;
   for (const id of [me(), other()]) {
     const n = PL.items.filter((x) => plMeets(x.owner, id)).reduce((a, x) => a + x.e - x.s, 0);
@@ -3628,17 +3719,22 @@ function plRender() {
     : `<button type="button" class="btn primary block pl-go" data-pa="save" ${n && !PL.busy ? '' : 'disabled'}>${!n ? (PL.own.length ? 'Keine Änderungen' : 'Noch nichts verteilt') : fresh === n ? `${n} ${n === 1 ? 'Zeitblock' : 'Zeitblöcke'} einplanen` : 'Änderungen speichern'}</button>`;
   if (x) $(`[data-pb="${x.task}"]`, sheet)?.scrollIntoView({ block: 'nearest' });
 }
+/* Antippen statt Ziehen: nächste freie Zeit, danach anpassen */
+function plAdd(id) {
+  const now = new Date(), t = plTask(id);
+  const from = PL.date === today() ? Math.ceil((now.getHours() * 60 + now.getMinutes()) / PL_SLOT) * PL_SLOT : 540;
+  const x = plPut(plNew(id), +t.assigned_to, from, t.mins || 60);
+  if (x.e) PL.items.push(x);
+  return !!x.e;
+}
 async function plClick(ev) {
   if (PL.noClick) return;
   const b = ev.target.closest('[data-pt],[data-pb],[data-pa]');
   if (!b) return;
   if (b.dataset.pb) { PL.sel = PL.sel === +b.dataset.pb ? 0 : +b.dataset.pb; return plRender(); }
   if (b.dataset.pt) {
-    // Antippen statt Ziehen: nächste freie Zeit, danach anpassen
-    const id = +b.dataset.pt, now = new Date();
-    const from = PL.date === today() ? Math.ceil((now.getHours() * 60 + now.getMinutes()) / PL_SLOT) * PL_SLOT : 540;
-    const x = plPut(plNew(id), +plTask(id).assigned_to, from, 60);
-    if (x.e) { PL.items.push(x); PL.sel = id; plRender(); }
+    const id = +b.dataset.pt;
+    if (plAdd(id)) { PL.sel = id; plRender(); }
     return;
   }
   const v = +b.dataset.v;
@@ -3652,6 +3748,32 @@ async function plClick(ev) {
     case 'back': PL.items = PL.items.filter((x) => x.task !== PL.sel); PL.sel = 0; return plRender();
     case 'ok': PL.sel = 0; return plRender();
     case 'save': return plSave();
+    case 'close': if (sheet.guard()) sheet.close(); return;
+    case 'tab': PL.tab = v; return plRender();
+    case 'all': PL.sel = 0; PL.area = ''; PL.before = [...PL.items]; return plAll();
+    case 'undo': PL.items = PL.before; return plShow();
+    case 'done': return plShow();
+    case 'area': PL.area = b.dataset.k; $('#plList').scrollTop = 0; return plAll();
+    case 'pick': return chorePick(b.dataset.k);
+    case 'list': return plAll();
+    case 'edit': return plEdit(b.dataset.k);
+    case 'show': if (await choreSend('chore', { key: b.dataset.k, item: { hidden: 0 } })) plAll(); return;
+    case 'hide': if (await choreSend('chore', { key: PL.key, item: { hidden: 1 } })) { toast('Ausgeblendet. Ganz unten in der Liste holst du es zurück.'); plAll(); } return;
+    case 'keep': {
+      const item = { title: $('#chTitle').value.trim(), area: $('#chArea').value, every: +$('#chEvery').value, mins: +$('#chMins').value };
+      if (!item.title) return toast('Bitte einen Namen eingeben');
+      if (await choreSend('chore', { key: PL.key, item })) {
+        for (const t of PL.fresh.values()) if (t.chore === PL.key) Object.assign(t, { title: item.title, mins: item.mins });
+        toast('Vorschlag gespeichert'); plAll();
+      }
+      return;
+    }
+    case 'drop': {
+      const c = S.chores.find((x) => x.key === PL.key);
+      if (!confirm(`Vorschlag „${c.title}“ löschen?`)) return;
+      if (await choreSend('delete', { table: 'chores', id: c.id })) { PL.items = PL.items.filter((x) => PL.fresh.get(x.task)?.chore !== c.key); plAll(); }
+      return;
+    }
   }
 }
 async function plSave() {
@@ -3662,7 +3784,7 @@ async function plSave() {
     S = await api('plan_tasks', {
       date: p.date, remove: p.own.filter((x) => !p.items.some((y) => y.task === x.task)).map((x) => x.block),
       items: p.items.filter((x) => !p.own.some((y) => y.task === x.task && y.owner === x.owner && y.s === x.s && y.e === x.e))
-        .map((x) => ({ task: x.task, block: x.block, owner: x.owner, start_time: minToT(x.s), end_time: minToT(x.e) })),
+        .map((x) => ({ ...(PL.fresh.has(x.task) ? { chore: PL.fresh.get(x.task).chore } : { task: x.task }), block: x.block, owner: x.owner, start_time: minToT(x.s), end_time: minToT(x.e) })),
     });
     render(); sheet.close();
     toast(n ? `${n} ${n === 1 ? 'Zeitblock' : 'Zeitblöcke'} eingeplant` : 'Tagesplan gespeichert');
@@ -3678,7 +3800,7 @@ function plDown(ev) {
   const el = ev.target.closest('[data-pt],[data-pb]');
   if (!el || ev.button || PL.drag || PL.busy) return;
   const task = +(el.dataset.pt || el.dataset.pb), cur = PL.items.find((x) => x.task === task);
-  const len = cur ? cur.e - cur.s : 60, x0 = ev.clientX, y0 = ev.clientY, pid = ev.pointerId;
+  const len = cur ? cur.e - cur.s : plTask(task).mins || 60, x0 = ev.clientX, y0 = ev.clientY, pid = ev.pointerId;
   const grab = cur ? y0 - el.getBoundingClientRect().top : PL_PX / 2;
   const sc = $('#plScroll'), grid = $('#plGrid'), drop = $('#plDrop');
   let on = false, x = x0, y = y0, hit = null, ghost = null, raf = 0, edge = 0;

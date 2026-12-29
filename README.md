@@ -30,6 +30,11 @@ Eine Aufgabe nach unten in die Spalte einer Person ziehen (oder antippen), bei B
 Person anpassen und mit **Zeitblöcke einplanen** speichern. Was die andere Person betrifft, ist
 „angefragt“, bis sie es annimmt. Wird der Zeitblock gelöscht, bleibt die Aufgabe bestehen.
 
+**Vorschläge:** Der zweite Reiter zeigt, was im Haushalt anfällt, zuerst was gerade dran ist („Bad putzen, zuletzt vor 9 Tagen“).
+Einen Vorschlag wie eine Aufgabe ziehen oder antippen; erst beim Einplanen wird daraus eine echte Aufgabe. „Zuletzt“ kommt vom Abhaken,
+auch bei selbst angelegten Aufgaben mit gleichem Titel. Unter **Alle ansehen** lassen sich Abstand und Dauer anpassen (auf den Namen tippen),
+Unpassendes ausblenden und eigene Vorschläge anlegen. Das gilt für beide Personen. Die eingebaute Liste steht in `api.php` (`CHORES`).
+
 ## Kalender im Querformat
 
 Handy im Kalender quer drehen oder oben auf den Dreh-Knopf tippen (geht auch mit Drehsperre): **Woche** zeigt die sieben Tage nebeneinander mit Uhrzeiten, **Monat** alle Tage mit Uhrzeit

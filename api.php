@@ -44,10 +44,32 @@ const TABLES = [
         'name' => 'text', 'brand' => 'text', 'size' => 'text', 'ean' => 'ean', 'qty' => 'int', 'used' => 'int',
         'place' => ['Kühlschrank', 'Vorrat', 'Tiefkühl', 'Keller'], 'mhd' => 'date', 'image' => 'image', 'category' => 'text',
     ],
+    // Haushaltsvorschläge: eigene (ref leer) und angepasste eingebaute (ref = Kürzel aus CHORES). every = Tage, mins = Dauer
+    'chores' => [
+        'ref' => 'text', 'title' => 'text', 'icon' => 'text', 'area' => ['Küche', 'Bad', 'Wäsche', 'Böden', 'Wohnräume', 'Draußen', 'Sonstiges'],
+        'every' => 'int', 'mins' => 'int', 'hidden' => 'bool', 'last' => 'date',
+    ],
+];
+// Eingebaute Vorschläge: Symbol, Titel, Bereich, Abstand in Tagen, Dauer in Minuten, Monate (leer = ganzjährig)
+const CHORES = [
+    'spuel' => ['🍽️', 'Spülmaschine ausräumen', 'Küche', 1, 30], 'kueche' => ['🧽', 'Küche aufräumen und wischen', 'Küche', 2, 30],
+    'kuehl' => ['🧊', 'Kühlschrank auswischen', 'Küche', 30, 30], 'herd' => ['🍳', 'Herd und Backofen reinigen', 'Küche', 30, 60],
+    'kaffee' => ['☕', 'Kaffeemaschine entkalken', 'Küche', 90, 30],
+    'bad' => ['🛁', 'Bad putzen', 'Bad', 7, 60], 'wc' => ['🚽', 'Toilette putzen', 'Bad', 7, 30],
+    'handtuch' => ['🧖', 'Handtücher wechseln', 'Bad', 7, 30], 'dusche' => ['🚿', 'Dusche entkalken', 'Bad', 30, 30],
+    'waesche' => ['🧺', 'Wäsche waschen', 'Wäsche', 3, 30], 'falten' => ['👕', 'Wäsche zusammenlegen', 'Wäsche', 3, 30],
+    'buegeln' => ['👔', 'Bügeln', 'Wäsche', 7, 60], 'betten' => ['🛏️', 'Betten beziehen', 'Wäsche', 14, 30],
+    'saugen' => ['🧹', 'Staubsaugen', 'Böden', 7, 30], 'wischen' => ['🪣', 'Böden wischen', 'Böden', 14, 60],
+    'aufraeumen' => ['📦', 'Aufräumen', 'Wohnräume', 3, 30], 'staub' => ['🪶', 'Staub wischen', 'Wohnräume', 14, 30],
+    'pflanzen' => ['🪴', 'Pflanzen gießen', 'Wohnräume', 3, 30], 'fenster' => ['🪟', 'Fenster putzen', 'Wohnräume', 90, 120],
+    'muell' => ['🗑️', 'Müll rausbringen', 'Draußen', 3, 30], 'altglas' => ['♻️', 'Altpapier und Glas wegbringen', 'Draußen', 14, 30],
+    'rasen' => ['🌿', 'Rasen mähen', 'Draußen', 14, 60, [4, 5, 6, 7, 8, 9, 10]], 'balkon' => ['🍂', 'Balkon oder Terrasse fegen', 'Draußen', 30, 30, [3, 4, 5, 6, 7, 8, 9, 10, 11]],
+    'auto' => ['🚗', 'Auto waschen und saugen', 'Draußen', 60, 60],
+    'einkauf' => ['🛒', 'Wocheneinkauf', 'Sonstiges', 7, 60], 'melder' => ['🚨', 'Rauchmelder testen', 'Sonstiges', 180, 30],
 ];
 const SHOP_CATS = ['Obst & Gemüse', 'Backwaren', 'Kühlregal', 'Fleisch & Fisch', 'Tiefkühl', 'Vorrat', 'Getränke', 'Drogerie', 'Haushalt', 'Sonstiges'];
 const MEALS = ['fruehstueck', 'mittag', 'abend'];
-const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name', 'recipes' => 'name', 'favorites' => 'ref', 'pantry' => 'name'];
+const TITLE_FIELD = ['shopping' => 'name', 'tasks' => 'title', 'events' => 'title', 'reminders' => 'title', 'blocks' => 'title', 'categories' => 'name', 'recipes' => 'name', 'favorites' => 'ref', 'pantry' => 'name', 'chores' => 'title'];
 const DEFAULTS = [
     'shopping' => ['name' => '', 'category' => 'Sonstiges', 'amount' => '', 'done' => 0, 'recipe' => ''],
     'tasks' => ['title' => '', 'note' => '', 'assigned_to' => 0, 'due_date' => '', 'due_time' => '', 'priority' => 'normal', 'repeat' => 'none', 'days' => '', 'status' => 'offen'],
@@ -58,6 +80,7 @@ const DEFAULTS = [
     'recipes' => ['name' => '', 'diet' => 'vegetarisch', 'meals' => ['mittag', 'abend'], 'time' => 30, 'kcal' => 0, 'kid' => 0, 'ing' => [], 'steps' => [], 'source' => 'own'],
     'favorites' => ['ref' => ''],
     'pantry' => ['name' => '', 'brand' => '', 'size' => '', 'ean' => '', 'qty' => 1, 'used' => 0, 'place' => 'Vorrat', 'mhd' => '', 'image' => '', 'category' => 'Vorrat'],
+    'chores' => ['ref' => '', 'title' => '', 'icon' => '🏠', 'area' => 'Sonstiges', 'every' => 7, 'mins' => 30, 'hidden' => 0, 'last' => ''],
 ];
 const DEFAULT_CATEGORIES = [
     ['Haushalt', '#0D9488'], ['Arbeit', '#475569'], ['Familie', '#CA8A04'], ['Sport', '#16A34A'], ['Freizeit', '#DB2777'], ['Erholung', '#0284C7'],
@@ -285,10 +308,51 @@ function clean(string $table, array $input, array $userIds): array
 
 function newId(): int { return (int)(microtime(true) * 1000) * 1000 + random_int(0, 999); }
 
+/* ---------- Haushaltsvorschläge ----------
+   Schlüssel eines Vorschlags: Kürzel aus CHORES oder „c<id>“ bei eigenen */
+function choreList(array $rows): array
+{
+    $out = [];
+    foreach (CHORES as $ref => $c) $out[$ref] = array_merge(DEFAULTS['chores'], ['id' => 0, 'ref' => $ref, 'icon' => $c[0], 'title' => $c[1], 'area' => $c[2], 'every' => $c[3], 'mins' => $c[4]]);
+    foreach ($rows as $r) $out[isset(CHORES[$r['ref']]) ? $r['ref'] : 'c' . $r['id']] = $r;
+    foreach ($out as $key => &$c) $c = ['key' => (string)$key, 'months' => CHORES[$key][5] ?? []] + $c;
+    return array_values($out);
+}
+function choreFind(string $key): ?array
+{
+    foreach (choreList(klist('chores')) as $c) if ($c['key'] === $key) return $c;
+    return null;
+}
+function choreSave(array $c, int $me): void
+{
+    unset($c['key'], $c['months']);
+    if (!$c['id']) $c = array_merge($c, ['id' => newId(), 'created_by' => $me, 'created_at' => now()]);
+    ksetJson('chores/' . $c['id'], array_merge($c, ['updated_at' => now()]));
+}
+/* Abgehakt oder wieder geöffnet: „zuletzt“ des passenden Vorschlags nachführen. Selbst angelegte Aufgaben zählen bei gleichem Titel mit. */
+function choreTick(array &$t, bool $done, int $me): void
+{
+    $name = mb_strtolower(trim($t['title']));
+    $hit = null;
+    foreach (choreList(klist('chores')) as $c) {
+        if ($c['key'] === ($t['chore'] ?? '')) { $hit = $c; break; }
+        if (!$hit && mb_strtolower($c['title']) === $name) $hit = $c;
+    }
+    if (!$hit) return;
+    $day = substr(now(), 0, 10);
+    if ($done) {
+        $t['chore_prev'] = $hit['last'];
+        choreSave(['last' => $day] + $hit, $me);
+    } elseif (isset($t['chore_prev'])) {
+        if ($hit['last'] === substr((string)$t['updated_at'], 0, 10)) choreSave(['last' => $t['chore_prev']] + $hit, $me);
+        unset($t['chore_prev']);
+    }
+}
+
 function state(int $me): array
 {
     ['shopping' => $shopping, 'tasks' => $tasks, 'events' => $events, 'reminders' => $reminders, 'blocks' => $blocks,
-     'categories' => $categories, 'recipes' => $recipes, 'favorites' => $favorites, 'pantry' => $pantry] = kall(DATA_TABLES);
+     'categories' => $categories, 'recipes' => $recipes, 'favorites' => $favorites, 'pantry' => $pantry, 'chores' => $chores] = kall(DATA_TABLES);
     if (!$categories && kget('config/cats_seeded') === null) {
         // Beim ersten Mal ein paar Kategorien anlegen; danach entscheidet ihr selbst
         $base = newId();
@@ -319,7 +383,7 @@ function state(int $me): array
     return array_merge([
         'me' => $me, 'users' => publicUsers(getUsers()), 'shopping' => $shopping, 'tasks' => $tasks, 'events' => $events,
         'reminders' => $reminders, 'blocks' => $blocks, 'categories' => $categories,
-        'recipes' => $recipes, 'favorites' => $favorites, 'ai' => aiStatus(), 'rev' => currentRev(), 'serverTime' => now(),
+        'recipes' => $recipes, 'favorites' => $favorites, 'chores' => choreList($chores), 'ai' => aiStatus(), 'rev' => currentRev(), 'serverTime' => now(),
         'pantry_owner' => $owner, 'widgets' => count(array_filter(widgetTokens(), fn($w) => $w['u'] === $me)),
     ], $pantryOut);
 }
@@ -639,6 +703,18 @@ function planTasks(array $body, int $me, array $userIds): void
     }
     foreach (array_values(array_slice(is_array($body['items'] ?? null) ? $body['items'] : [], 0, 100)) as $i => $x) {
         if (!is_array($x)) continue;
+        if (($key = (string)($x['chore'] ?? '')) !== '') {
+            // Haushaltsvorschlag: Erst jetzt wird daraus eine Aufgabe
+            $c = choreFind($key) ?? fail('Einen der Vorschläge gibt es nicht mehr. Bitte prüfe die Liste.', 409);
+            foreach (klist('tasks') as $o) {
+                if ($o['status'] === 'erledigt' || ($o['chore'] ?? '') !== $key) continue;
+                $on = current(array_filter(klist('blocks'), fn($b) => (int)$b['task_id'] === (int)$o['id']));
+                if (!$on || $on['date'] === ($body['date'] ?? '')) fail("„{$c['title']}“ steht inzwischen schon in euren Aufgaben. Bitte prüfe die Liste.", 409);
+            }
+            $x['task'] = $base + 1000 + $i;
+            $x['block'] = 0;
+            ksetJson('tasks/' . $x['task'], array_merge(DEFAULTS['tasks'], ['title' => $c['title'], 'assigned_to' => $me, 'chore' => $key, 'id' => $x['task'], 'created_by' => $me, 'created_at' => now(), 'updated_at' => now()]));
+        }
         $t = kjson('tasks/' . (int)($x['task'] ?? 0));
         if (!$t || $t['status'] === 'erledigt') fail('Eine der Aufgaben ist inzwischen erledigt oder gelöscht. Bitte prüfe die Liste.', 409);
         $data = clean('blocks', ['date' => $body['date'] ?? '', 'owner' => $x['owner'] ?? 0, 'start_time' => $x['start_time'] ?? '', 'end_time' => $x['end_time'] ?? ''], $userIds);
@@ -887,7 +963,7 @@ function budgetRestore(array $b, bool $replace): int
 }
 
 /* ---------- Sichern, Übernehmen ---------- */
-const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories', 'recipes', 'favorites', 'pantry'];
+const DATA_TABLES = ['shopping', 'tasks', 'events', 'reminders', 'blocks', 'categories', 'recipes', 'favorites', 'pantry', 'chores'];
 
 function exportData(int $me): array
 {
@@ -931,6 +1007,11 @@ function importData(array $src, string $mode, int $me, array $users): array
                 $same = current(array_filter(klist('categories'), fn($c) => mb_strtolower($c['name']) === mb_strtolower($clean['name']) && (int)$c['id'] !== $id));
                 if ($same) { ksetJson('categories/' . $same['id'], array_merge($same, ['color' => $clean['color'], 'updated_at' => now()])); $n++; continue; }
             }
+            if ($t === 'chores') {
+                // Denselben Vorschlag nicht doppelt anlegen
+                $same = current(array_filter(klist('chores'), fn($c) => ($clean['ref'] ?? '') !== '' ? $c['ref'] === $clean['ref'] : mb_strtolower($c['title']) === mb_strtolower($clean['title'])));
+                if ($same) $id = (int)$same['id'];
+            }
             if ($id <= 0) $id = newId();
             $item = array_merge(DEFAULTS[$t], $clean, [
                 'id' => $id, 'created_by' => $person($raw['created_by'] ?? $me),
@@ -941,6 +1022,7 @@ function importData(array $src, string $mode, int $me, array $users): array
                 foreach (['from_task', 'done'] as $f) if (!empty($raw[$f])) $item[$f] = 1;
             }
             if ($t === 'tasks' && isset($raw['asked_by'])) $item += ['asked_by' => $person($raw['asked_by']), 'asked_at' => $stamp($raw['asked_at'] ?? null)];
+            if ($t === 'tasks' && is_string($raw['chore'] ?? null)) $item['chore'] = mb_substr($raw['chore'], 0, 40);
             if ($t === 'tasks' && isset($raw['block_id'])) $item['block_id'] = (int)$raw['block_id'];
             ksetJson("$t/$id", $item);
             $n++;
@@ -1582,6 +1664,11 @@ function route(string $action, array $body, callable $post): array
                 if ($table === 'pantry' && isset($data['qty']) && !isset($data['used']) && $data['qty'] < (int)$old['qty']) $data['used'] = 0;
                 $next = array_merge($old, $data, ['updated_at' => now()]);
                 if ($table === 'blocks') syncBlockTask($next, $me, $old);
+                if ($table === 'tasks') {
+                    $was = $old['status'] === 'erledigt'; $is = $next['status'] === 'erledigt';
+                    if (!empty($input['done_once'])) { $once = $next; choreTick($once, true, $me); }
+                    elseif ($was !== $is) { $next['updated_at'] = $is ? now() : $old['updated_at']; choreTick($next, $is, $me); $next['updated_at'] = now(); }
+                }
                 if ($table === 'tasks' && !empty($input['done_once'])) finishPlanned($id); // wiederkehrend: für diesmal geschafft
                 elseif ($table === 'tasks' && ($next['title'] !== $old['title'] || (int)$next['assigned_to'] !== (int)$old['assigned_to']) && ($pb = plannedBlock($id)))
                     ksetJson('blocks/' . $pb['id'], array_merge($pb, ['title' => $next['title'], 'owner' => $next['assigned_to'], 'updated_at' => now()]));
@@ -1631,6 +1718,21 @@ function route(string $action, array $body, callable $post): array
             $post();
             planTasks($body, $me, $userIds);
             return state($me);
+
+        case 'chore': {
+            // Vorschlag anlegen, anpassen oder ausblenden
+            $post();
+            $key = (string)($body['key'] ?? '');
+            $data = clean('chores', array_diff_key(is_array($body['item'] ?? null) ? $body['item'] : [], ['ref' => 1, 'last' => 1]), $userIds);
+            $old = $key === '' ? DEFAULTS['chores'] + ['id' => 0] : (choreFind($key) ?? fail('Den Vorschlag gibt es nicht mehr.', 404));
+            $next = array_merge($old, $data);
+            if ($next['title'] === '') fail('Bitte einen Namen eingeben');
+            $next['every'] = max(1, min(730, (int)$next['every']));
+            $next['mins'] = max(30, min(480, intdiv((int)$next['mins'] + 29, 30) * 30));
+            foreach (choreList(klist('chores')) as $c) if ($c['key'] !== $key && mb_strtolower($c['title']) === mb_strtolower($next['title'])) fail($c['hidden'] ? 'Diesen Vorschlag gibt es schon, er ist ausgeblendet.' : 'Diesen Vorschlag gibt es schon.');
+            choreSave($next, $me);
+            return state($me);
+        }
 
         case 'add_shopping': {
             // Mehrere Artikel auf einmal, z. B. die Zutaten eines Rezepts
